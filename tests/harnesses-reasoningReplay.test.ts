@@ -469,3 +469,53 @@ describe("runHarnessProcess — narration-decay replay (issue #551)", () => {
     expect(chunks.at(-1)).toMatchObject({ type: "done", finalText: "hi" });
   });
 });
+describe("runHarnessProcess — opt-in live reasoning (web channel)", () => {
+  function parser(p: unknown) {
+    const obj = p as Record<string, unknown>;
+    if (typeof obj.thinking === "string") {
+      return { reasoning: obj.thinking, chunk: { type: "heartbeat" } as const };
+    }
+    if (typeof obj.text === "string") return { type: "text", text: obj.text } as const;
+    return undefined;
+  }
+  function spawnThinker() {
+    return spawnInNewSession(
+      ["sh", "-c", `echo "{\\"thinking\\":\\"step one \\"}"; echo "{\\"thinking\\":\\"step two\\"}"; echo "{\\"text\\":\\"answer\\"}"`],
+      { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+    );
+  }
+
+  test("streamReasoning yields reasoning chunks that never reach the reply", async () => {
+    const chunks = await collect(
+      runHarnessProcess({
+        proc: spawnThinker(),
+        req: baseReq({ streamReasoning: true }),
+        harnessId: "test",
+        parseEvent: (p) => parser(p),
+        activity: (_p, c) => (c.type === "text" || c.type === "done" ? "productive" : "model"),
+        buildDoneMeta: () => ({}),
+      }),
+    );
+    const reasoning = chunks.filter((c) => c.type === "reasoning");
+    expect(reasoning).toEqual([
+      { type: "reasoning", text: "step one " },
+      { type: "reasoning", text: "step two" },
+    ]);
+    expect(chunks.at(-1)).toMatchObject({ type: "done", finalText: "answer" });
+  });
+
+  test("without streamReasoning no reasoning chunk is emitted", async () => {
+    const chunks = await collect(
+      runHarnessProcess({
+        proc: spawnThinker(),
+        req: baseReq(),
+        harnessId: "test",
+        parseEvent: (p) => parser(p),
+        activity: (_p, c) => (c.type === "text" || c.type === "done" ? "productive" : "model"),
+        buildDoneMeta: () => ({}),
+      }),
+    );
+    expect(chunks.some((c) => c.type === "reasoning")).toBe(false);
+    expect(chunks.at(-1)).toMatchObject({ type: "done", finalText: "answer" });
+  });
+});

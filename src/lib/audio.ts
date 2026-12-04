@@ -375,7 +375,7 @@ async function elevenlabsScribe(
   form.set(
     "file",
     new Blob([audio], { type: mime || "audio/ogg" }),
-    "voice.ogg",
+    sttFileName(mime),
   );
   form.set("model_id", "scribe_v1");
   let res: Response;
@@ -403,6 +403,20 @@ async function elevenlabsScribe(
   return { ok: true, text: body.text };
 }
 
+/**
+ * Upload filename for an STT request. Whisper-style servers often pick the
+ * decoder from the extension, so a browser webm/mp4 recording must not be
+ * labelled `.ogg` (Telegram/PhantomChat voice notes are ogg/opus and keep it).
+ */
+export function sttFileName(mime: string): string {
+  const m = (mime || "").toLowerCase();
+  if (m.includes("webm")) return "voice.webm";
+  if (m.includes("mp4") || m.includes("m4a") || m.includes("aac")) return "voice.m4a";
+  if (m.includes("mpeg") || m.includes("mp3")) return "voice.mp3";
+  if (m.includes("wav")) return "voice.wav";
+  return "voice.ogg";
+}
+
 async function openaiCompatibleTranscribe(
   apiKey: string,
   audio: Buffer,
@@ -414,7 +428,7 @@ async function openaiCompatibleTranscribe(
   form.set(
     "file",
     new Blob([audio], { type: mime || "audio/ogg" }),
-    "voice.ogg",
+    sttFileName(mime),
   );
   form.set("model", cfg.sttModel);
   let res: Response;

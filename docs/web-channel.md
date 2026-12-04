@@ -1,7 +1,9 @@
 # Web channel + PWA — design note (draft for agreement)
 
-Status: proposal, nothing built yet. Branch `web-channel`, based on the exact
-source of the running daemon.
+Status: milestone 1 built on branch `web-channel` (text, images, visible
+reasoning, tool calls, slash commands, voice path; option A for reasoning).
+Web push (§7) is milestone 2. Not deployed. Setup:
+[docs/how-to/channels.md](how-to/channels.md#web-app-phone-pwa).
 
 ## 0. Source base (found)
 
@@ -54,24 +56,27 @@ allowed_logins = ["you@github"]    # Tailscale-User-Login values = trusted princ
 ## 3. API + streaming events
 
 - `GET /` PWA; `GET /api/history?before=` past turns (from the memory store).
-- `POST /api/turn` (multipart: `text`, optional `image[]`, optional `audio`)
-  → `{turnId}`; returns 409 if a turn is in flight (queue later).
+- `POST /api/message` (multipart: `text`, optional `image` files) → `{turnId}`
+  (202), a slash-command reply (200), or 409 while a turn is in flight.
+- `POST /api/voice` (multipart: `audio`) → transcript → turn.
+- `GET /api/info`, `GET /api/file/<name>` (uploaded images), `POST /api/stop`.
 - `GET /api/events` — **SSE** (simpler than WebSocket, auto-reconnect, works
   through Serve). Events per turn:
   - `turn.start {turnId}`
-  - `text.delta {text}` — the answer streams into ONE message
-  - `thinking.delta {text}` — collapsible "Thinking" section (see §4)
-  - `tool.start {id,title,kind}` / `tool.end {id}` — collapsible "Tools" list
-  - `status {note}` — activity line (heartbeat/replay liveness)
-  - `turn.done {finalText}` — authoritative final Markdown replaces the stream
-  - `turn.error {message}`
+  - `snapshot {turn}` — first event on every (re)connect: the in-flight turn
+  - `text {text}` — the answer streams into ONE message
+  - `thinking {text}` — collapsible "Thinking" section (see §4)
+  - `tool {index,title}` / `tool.done {index,ms}` — collapsible "Tools" list
+  - `status {note}` — activity line (replay liveness)
+  - `done {text}` — authoritative final Markdown replaces the stream
+  - `error {message}`, `notice {text}` (slash-command replies)
 - No segmenter, no narration bubbles: the web channel simply does not use
   `StreamSegmenter`/narration controller. Text before a tool boundary is shown
   inside the same message (dimmed as "progress" until `turn.done` reconciles).
 - `POST /api/stop` = `/stop`. Slash commands typed in the box go through the
   same `handleSlashCommand` Telegram uses.
-- Client: markdown-it + highlight.js (vendored, no CDN), message list, input
-  bar with camera/gallery and mic buttons. Last N turns cached in IndexedDB.
+- Client: marked + highlight.js (vendored, no CDN), message list, input bar
+  with photo and mic buttons. History comes from the server on each connect.
 
 ## 4. Visible reasoning — needs a decision
 

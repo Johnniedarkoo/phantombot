@@ -812,6 +812,12 @@ export async function* runHarnessProcess(
     if (isReasoningCapture(res)) {
       if (res.redacted) replay?.armFallback();
       if (res.reasoning) replay?.note(res.reasoning);
+      // Opt-in live reasoning (web channel). Ephemeral: not text, not
+      // progress, so it touches neither the final reply nor the idle/replay
+      // bookkeeping below.
+      if (res.reasoning && spec.req.streamReasoning) {
+        yield { type: "reasoning", text: res.reasoning };
+      }
       if (!res.chunk) return;
       c = res.chunk;
     } else {

@@ -36,6 +36,10 @@ export function toEngineEvent(
       return { type: "status", note: chunk.note };
     case "replay":
       return { type: "status", note: chunk.note };
+    case "reasoning":
+      // Opt-in live reasoning is a web-channel surface; the public engine
+      // contract does not expose it.
+      return undefined;
     case "done": {
       const held = chunk.meta?.screenedHold === true;
       return held

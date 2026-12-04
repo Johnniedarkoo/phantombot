@@ -213,6 +213,10 @@ For the storage model and lifecycle details, see
 - **agent-room** — a shared chat room with friends' agents; room turns run
   untrusted, with no tools and no private memory
   ([setup](docs/how-to/channels.md#agent-room-friends-agents)).
+- **Web app** — a phone-first PWA on your tailnet behind Tailscale Serve:
+  one streaming message per answer with Markdown, code highlighting,
+  collapsible thinking and tool calls, photos, and voice
+  ([setup](docs/how-to/channels.md#web-app-phone-pwa)).
 - **VS Code, Zed, and JetBrains** — the same persona through ACP, with editor
   workspace context.
 - **Terminal** — interactive TUI, plain REPL, or one-shot `ask` calls.

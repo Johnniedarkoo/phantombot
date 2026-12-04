@@ -19,6 +19,7 @@ import { TELEGRAM_BOT_COMMANDS } from "../channels/commands.ts";
 import { createPhantomchatChannel } from "../channels/phantomchat/channel.ts";
 import { runPhantomchatServer } from "../channels/phantomchat/server.ts";
 import { runAgentRoomServer } from "../channels/agentroom/server.ts";
+import { runWebServer } from "../channels/web/server.ts";
 import { getPersonaSecretStrict } from "../lib/vaultSecrets.ts";
 import { SimplePoolPhantomchatTransport } from "../channels/phantomchat/transport.ts";
 import {
@@ -157,6 +158,8 @@ export interface RunInput {
   runPhantomchatServer?: typeof runPhantomchatServer;
   /** Test seam for the agent-room listener. */
   runAgentRoomServer?: typeof runAgentRoomServer;
+  /** Test seam for the web channel listener. */
+  runWebServer?: typeof runWebServer;
   /**
    * Test seam for per-persona config resolution (phantombot#439). Production
    * calls `loadConfig(persona)`, which layers `<persona>/config.toml` over the
@@ -407,8 +410,15 @@ export async function runRun(input: RunInput = {}): Promise<number> {
     err,
   );
   const hasPhantomchat = phantomchatPersonas.length > 0;
+  // The web channel is a runnable channel too: a host (or a test instance)
+  // with only `[channels.web]` on its default persona must keep `run` up.
+  const hasWeb =
+    !!config.web && existsSync(personaDir(config, config.defaultPersona));
+  // Channels that are not Telegram. Any of them keeps `run` alive when the
+  // Telegram side is absent or broken.
+  const hasNonTelegram = hasPhantomchat || hasWeb;
 
-  if (!hasDefault && !hasPersonas && !hasPhantomchat) {
+  if (!hasDefault && !hasPersonas && !hasNonTelegram) {
     err.write(
       "no channels configured. Run `phantombot telegram` and/or `phantombot phantomchat` to set one up.\n",
     );
@@ -556,10 +566,10 @@ export async function runRun(input: RunInput = {}): Promise<number> {
     // a broken Telegram config (e.g. a reused bot token) must NOT kill the
     // service — disable Telegram and continue PhantomChat-only. plan.listeners
     // is already [] here, so the rest of the flow runs without Telegram.
-    if (!hasPhantomchat) return 2;
+    if (!hasNonTelegram) return 2;
     err.write("  telegram disabled — continuing with phantomchat only.\n");
   }
-  if (plan.listeners.length === 0 && !hasPhantomchat) {
+  if (plan.listeners.length === 0 && !hasNonTelegram) {
     err.write(
       "no telegram listeners could be started — check the warnings above.\n",
     );
@@ -1629,6 +1639,40 @@ export async function runRun(input: RunInput = {}): Promise<number> {
           memory,
           settings,
           token,
+          signal: ac.signal,
+          out,
+          err,
+        }),
+      );
+    }
+
+    // Web channel listeners (docs/web-channel.md): the phone PWA on loopback
+    // behind Tailscale Serve. Opt-in per served persona via
+    // `[channels.web] allowed_logins`. Additive; a bind failure is reported
+    // and never takes sibling listeners down.
+    const startWeb = input.runWebServer ?? runWebServer;
+    for (const persona of servedPersonasOf(config)) {
+      const personaConfig = withHostHarnessBins(
+        personaConfigs.get(persona) ?? config,
+        config,
+      );
+      const settings = personaConfig.web;
+      if (!settings || !existsSync(personaDir(config, persona))) continue;
+      const webHarnesses = buildHarnessChain(personaConfig, err, persona);
+      if (webHarnesses.length === 0) {
+        err.write(
+          `warning: web persona '${persona}' has no usable harnesses — skipping\n`,
+        );
+        continue;
+      }
+      tasks.push(
+        startWeb({
+          config: personaConfig,
+          persona,
+          agentDir: personaDir(config, persona),
+          harnesses: webHarnesses,
+          memory,
+          settings,
           signal: ac.signal,
           out,
           err,

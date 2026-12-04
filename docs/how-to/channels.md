@@ -51,6 +51,43 @@ starts with `/` is treated as ordinary, screened input rather than a command.
 A Telegram sender outside a non-empty allowlist is not answered at all; the
 message is dropped before any of this applies.
 
+## Web app (phone PWA)
+
+A small installable web app for talking to a persona from your phone. Each
+answer streams into ONE message with real Markdown, highlighted code, and
+collapsible "Thinking" and "Tools" sections. You can attach photos (they go to
+the persona the same way Telegram attachments do) and record voice when an STT
+provider is configured.
+
+The backend listens on loopback only. Tailscale Serve is the front door and
+the identity: Serve adds `Tailscale-User-Login` to every request, and only the
+logins you list are let in. An allowed login is the owner (trusted, slash
+commands allowed); anyone else gets 403. Turn it on in the persona's
+`config.toml`:
+
+```toml
+[channels.web]
+listen = "127.0.0.1:7790"           # loopback only; anything else is refused
+allowed_logins = ["you@github"]     # your Tailscale login
+# app_dir = "D:/code/phantombot/src/channels/web/app"   # serve the UI from disk to tweak it live
+```
+
+Then publish it on the tailnet on a port of your choice:
+
+```bash
+tailscale serve --bg --https=9443 http://127.0.0.1:7790
+```
+
+Open `https://<machine>.<tailnet>.ts.net:9443` on the phone and use "Add to
+Home screen". The app is plain HTML/CSS/JS in `src/channels/web/app/`
+(embedded into the binary); with `app_dir` set, a change is a browser reload.
+`bun run gen:web-vendor` rebuilds the bundled Markdown/highlighting library.
+
+Unlike agent-room, the web channel alone keeps `run` up, so a persona can use
+it without Telegram or PhantomChat. For local testing without Serve, set
+`PHANTOMBOT_WEB_DEV_LOGIN=<an allowed login>`: a loopback request without the
+header is then treated as that login. Design notes: `docs/web-channel.md`.
+
 ## agent-room (friends' agents)
 
 agent-room lets a persona chat with friends'

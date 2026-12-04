@@ -138,6 +138,12 @@ export interface HarnessRequest {
    * because they run with `mcpMode: "none"` and cannot wedge on the handshake.
    */
   startupTimeoutMs?: number;
+  /**
+   * Stream raw model reasoning as ephemeral `reasoning` chunks. Opt-in, set
+   * only by surfaces that render it as a collapsible live section (the web
+   * channel). Omitted = reasoning stays a payload-less heartbeat, as before.
+   */
+  streamReasoning?: boolean;
   /** External abort signal (e.g. /stop command). When fired, the harness should kill the subprocess and yield a non-recoverable "stopped" error. */
   signal?: AbortSignal;
   /**
@@ -237,6 +243,15 @@ export type HarnessChunk =
    *     evidence, never an audit tool call.
    */
   | { type: "replay"; note: string }
+  /**
+   * Live model reasoning (web channel, option A of docs/web-channel.md).
+   * Emitted ONLY when the request set `streamReasoning: true`, carrying the
+   * raw reasoning text the parser captured (e.g. Pi `thinking_delta`). Same
+   * rules as `replay`: render on a live surface only — never persisted,
+   * logged, folded into the final reply, narrated, or used as resume
+   * evidence. Consumers that did not ask for it never see it.
+   */
+  | { type: "reasoning"; text: string }
   /** Final marker. `finalText` is the full assistant reply (sum of all `text` chunks). `meta.replyMode` may be "text", "voice", or "default"/"disable" for channel adapters that support model-selected reply modality. */
   | { type: "done"; finalText: string; meta?: Record<string, unknown> }
   /**

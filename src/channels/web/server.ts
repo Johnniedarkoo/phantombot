@@ -1,0 +1,372 @@
+/**
+ * Web channel HTTP server: the phone PWA plus a tiny JSON + SSE API.
+ *
+ *   GET  /                    the app (embedded, or `app_dir` when configured)
+ *   GET  /api/info            persona, login, whether voice is available
+ *   GET  /api/history         recent turns of this login's conversation
+ *   GET  /api/events          SSE: `snapshot` first, then live WebEvents
+ *   POST /api/message         multipart: text + image files → turn / command
+ *   POST /api/voice           multipart: audio → transcript → turn
+ *   POST /api/stop            abort the turn in flight
+ *   GET  /api/file/<name>     an image this conversation uploaded
+ *
+ * Binds loopback only and trusts the Tailscale identity Serve attaches
+ * (auth.ts). One conversation per login. See docs/web-channel.md.
+ */
+
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { extname, join, resolve } from "node:path";
+
+import type { Config, WebChannelSettings } from "../../config.ts";
+import type { Harness, HarnessChunk } from "../../harnesses/types.ts";
+import { sttSupport, transcribe } from "../../lib/audio.ts";
+import type { WriteSink } from "../../lib/io.ts";
+import { log } from "../../lib/logger.ts";
+import { DEFAULT_STT_TIMEOUT_MS } from "../../lib/voice.ts";
+import type { MemoryStore } from "../../memory/store.ts";
+import type { TurnInput } from "../../orchestrator/turn.ts";
+import { voiceUnavailableMessage } from "../core/prompts.ts";
+import { inboxDir } from "../telegram/parse.ts";
+import { isKnownCommand, isUnknownCommand, unknownCommandReply } from "../../tui/slash.ts";
+import { EMBEDDED_APP } from "./assets.ts";
+import { authorizeWebRequest } from "./auth.ts";
+import {
+  createWebSession,
+  harnessTextFor,
+  webConversationKey,
+  type WebEvent,
+  type WebSession,
+} from "./session.ts";
+
+export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_IMAGES = 6;
+export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+const SSE_PING_MS = 20_000;
+const FILE_NAME = /^[0-9a-f]{16}\.(jpg|png|gif|webp|heic)$/;
+
+const IMAGE_EXT: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/heic": "heic",
+};
+
+const CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".webmanifest": "application/manifest+json",
+  ".json": "application/json",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".heic": "image/heic",
+};
+
+export interface WebServerInput {
+  config: Config;
+  persona: string;
+  agentDir: string;
+  harnesses: Harness[];
+  memory: MemoryStore;
+  settings: WebChannelSettings;
+  signal: AbortSignal;
+  out?: WriteSink;
+  err?: WriteSink;
+  /** Test seams. */
+  runTurnImpl?: (input: TurnInput) => AsyncIterable<HarnessChunk>;
+  inboxRoot?: (conversation: string) => string;
+  transcribeImpl?: typeof transcribe;
+  sttSupportImpl?: typeof sttSupport;
+  /** Port override (tests pass 0 for an ephemeral port). */
+  port?: number;
+  /** Called once the socket is listening, with the bound port. */
+  onListening?: (port: number) => void;
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+}
+
+/**
+ * Build the request handler. Separated from `Bun.serve` so tests can drive it
+ * with plain Requests and a fake remote address.
+ */
+export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" | "onListening">) {
+  const sessions = new Map<string, WebSession>();
+  const inboxFor = input.inboxRoot ?? ((c: string) => inboxDir(c));
+  const doTranscribe = input.transcribeImpl ?? transcribe;
+  const doSttSupport = input.sttSupportImpl ?? sttSupport;
+
+  const sessionFor = (login: string): WebSession => {
+    let s = sessions.get(login);
+    if (!s) {
+      s = createWebSession({
+        config: input.config,
+        persona: input.persona,
+        agentDir: input.agentDir,
+        login,
+        harnesses: input.harnesses,
+        memory: input.memory,
+        inboxDir: inboxFor(webConversationKey(login)),
+        ...(input.runTurnImpl ? { runTurnImpl: input.runTurnImpl } : {}),
+      });
+      sessions.set(login, s);
+    }
+    return s;
+  };
+
+  async function staticFile(path: string): Promise<Response> {
+    const name = path === "/" ? "index.html" : path.slice(1);
+    const type = CONTENT_TYPES[extname(name)] ?? "application/octet-stream";
+    const headers = { "content-type": type, "cache-control": "no-cache" };
+    if (input.settings.appDir) {
+      const root = resolve(input.settings.appDir);
+      const full = resolve(root, name);
+      if (full.startsWith(root) && existsSync(full)) {
+        return new Response(await readFile(full), { headers });
+      }
+    }
+    const body = EMBEDDED_APP[name];
+    if (body === undefined) return new Response("not found", { status: 404 });
+    return new Response(body, { headers });
+  }
+
+  function events(session: WebSession, signal: AbortSignal): Response {
+    const enc = new TextEncoder();
+    let unsubscribe = () => {};
+    let ping: ReturnType<typeof setInterval> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (event: string, data: unknown) => {
+          try {
+            controller.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+          } catch {
+            /* stream closed */
+          }
+        };
+        send("snapshot", { turn: session.snapshot() ?? null });
+        unsubscribe = session.subscribe((e: WebEvent) => send(e.type, e));
+        ping = setInterval(() => {
+          try {
+            controller.enqueue(enc.encode(`: ping\n\n`));
+          } catch {
+            /* closed */
+          }
+        }, SSE_PING_MS);
+        signal.addEventListener("abort", () => {
+          unsubscribe();
+          if (ping) clearInterval(ping);
+          try {
+            controller.close();
+          } catch {
+            /* already closed */
+          }
+        });
+      },
+      cancel() {
+        unsubscribe();
+        if (ping) clearInterval(ping);
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream",
+        "cache-control": "no-store",
+        "x-accel-buffering": "no",
+      },
+    });
+  }
+
+  async function saveImages(conversation: string, files: Blob[]): Promise<{ names: string[]; paths: string[] } | Response> {
+    if (files.length > MAX_IMAGES) return json({ error: `at most ${MAX_IMAGES} images` }, 413);
+    const dir = inboxFor(conversation);
+    const names: string[] = [];
+    const paths: string[] = [];
+    for (const f of files) {
+      const ext = IMAGE_EXT[f.type.toLowerCase()];
+      if (!ext) return json({ error: `unsupported image type ${f.type || "(none)"}` }, 415);
+      if (f.size > MAX_IMAGE_BYTES) return json({ error: "image too large (max 20 MB)" }, 413);
+      const data = Buffer.from(await f.arrayBuffer());
+      const name = `${createHash("sha256").update(data).digest("hex").slice(0, 16)}.${ext}`;
+      await mkdir(dir, { recursive: true });
+      const path = join(dir, name);
+      await writeFile(path, data);
+      names.push(name);
+      paths.push(path);
+    }
+    return { names, paths };
+  }
+
+  async function message(session: WebSession, req: Request): Promise<Response> {
+    let form: Awaited<ReturnType<Request["formData"]>>;
+    try {
+      form = await req.formData();
+    } catch {
+      return json({ error: "expected multipart form data" }, 400);
+    }
+    const text = String(form.get("text") ?? "");
+    const files = form.getAll("image").filter((v) => typeof v !== "string") as unknown as Blob[];
+
+    // Slash commands run ahead of the turn — /stop must work while one is in flight.
+    const trimmed = text.trim();
+    if (files.length === 0 && trimmed.startsWith("/")) {
+      if (isUnknownCommand(trimmed)) {
+        const reply = unknownCommandReply(trimmed);
+        session.notice(reply);
+        return json({ command: true, reply });
+      }
+      if (isKnownCommand(trimmed)) {
+        const reply = await session.command(trimmed);
+        if (reply !== null) return json({ command: true, reply });
+      }
+    }
+    if (trimmed.length === 0 && files.length === 0) return json({ error: "empty message" }, 400);
+    if (session.busy) return json({ error: "busy", busy: true }, 409);
+
+    const saved = await saveImages(session.conversation, files);
+    if (saved instanceof Response) return saved;
+    const turnId = session.startTurn(
+      { text: trimmed, images: saved.names },
+      harnessTextFor(trimmed, saved.paths),
+    );
+    if (!turnId) return json({ error: "busy", busy: true }, 409);
+    return json({ turnId }, 202);
+  }
+
+  async function voice(session: WebSession, req: Request): Promise<Response> {
+    const stt = await doSttSupport(input.config);
+    if (!stt.ok) return json({ error: voiceUnavailableMessage(stt) }, 503);
+    if (session.busy) return json({ error: "busy", busy: true }, 409);
+    let form: Awaited<ReturnType<Request["formData"]>>;
+    try {
+      form = await req.formData();
+    } catch {
+      return json({ error: "expected multipart form data" }, 400);
+    }
+    const audio = form.get("audio");
+    if (!audio || typeof audio === "string") return json({ error: "no audio" }, 400);
+    if (audio.size > MAX_AUDIO_BYTES) return json({ error: "recording too large" }, 413);
+    // Multipart parsers may type a .webm/.mp4 recording as video/*; it is audio.
+    const mime = (audio.type || "audio/webm").split(";")[0]!.trim().replace(/^video\//, "audio/");
+    const timeout = input.config.voice.sttTimeoutMs ?? DEFAULT_STT_TIMEOUT_MS;
+    let result: Awaited<ReturnType<typeof transcribe>>;
+    try {
+      result = await Promise.race([
+        doTranscribe(input.config, Buffer.from(await audio.arrayBuffer()), mime),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("transcription timed out")), timeout)),
+      ]);
+    } catch (e) {
+      log.error("web: STT error", { error: (e as Error).message });
+      return json({ error: "Something went wrong transcribing that — please try again or type it." }, 502);
+    }
+    if (!result.ok || result.text.trim().length === 0) {
+      if (!result.ok) log.error("web: STT failed", { error: result.error });
+      return json({ error: "I couldn't make out that recording — please try again or type it." }, 422);
+    }
+    const transcript = result.text.trim();
+    const turnId = session.startTurn({ text: transcript, images: [], voice: true }, transcript);
+    if (!turnId) return json({ error: "busy", busy: true }, 409);
+    return json({ turnId, transcript }, 202);
+  }
+
+  async function file(session: WebSession, name: string): Promise<Response> {
+    if (!FILE_NAME.test(name)) return new Response("not found", { status: 404 });
+    const path = join(inboxFor(session.conversation), name);
+    if (!existsSync(path)) return new Response("not found", { status: 404 });
+    return new Response(await readFile(path), {
+      headers: {
+        "content-type": CONTENT_TYPES[extname(name)] ?? "application/octet-stream",
+        "cache-control": "private, max-age=31536000, immutable",
+      },
+    });
+  }
+
+  return async function handle(req: Request, remoteAddress: string | undefined): Promise<Response> {
+    const auth = authorizeWebRequest({
+      remoteAddress,
+      headers: req.headers,
+      allowedLogins: input.settings.allowedLogins,
+      devLogin: process.env.PHANTOMBOT_WEB_DEV_LOGIN,
+    });
+    if (!auth.ok) {
+      log.warn("web: request refused", { reason: auth.reason, path: new URL(req.url).pathname });
+      return new Response("forbidden", { status: auth.status });
+    }
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const session = sessionFor(auth.login);
+    try {
+      if (req.method === "GET" && !path.startsWith("/api/")) return await staticFile(path);
+      if (req.method === "GET" && path === "/api/info") {
+        const stt = await doSttSupport(input.config);
+        return json({
+          persona: input.persona,
+          login: auth.login,
+          voice: stt.ok,
+          maxImages: MAX_IMAGES,
+          maxImageBytes: MAX_IMAGE_BYTES,
+        });
+      }
+      if (req.method === "GET" && path === "/api/history") {
+        const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 60));
+        return json({ messages: await session.history(limit) });
+      }
+      if (req.method === "GET" && path === "/api/events") return events(session, req.signal);
+      if (req.method === "GET" && path.startsWith("/api/file/")) {
+        return await file(session, decodeURIComponent(path.slice("/api/file/".length)));
+      }
+      if (req.method === "POST" && path === "/api/message") return await message(session, req);
+      if (req.method === "POST" && path === "/api/voice") return await voice(session, req);
+      if (req.method === "POST" && path === "/api/stop") return json({ stopped: session.stop("stop") });
+      return json({ error: "not found" }, 404);
+    } catch (e) {
+      log.error("web: request failed", { path, error: (e as Error).message });
+      return json({ error: "internal error" }, 500);
+    }
+  };
+}
+
+/**
+ * Run the web listener until `signal` aborts. Never throws for a bind
+ * failure: the error is reported and the promise resolves, so a busy port
+ * cannot take the Telegram/PhantomChat listeners down with it.
+ */
+export async function runWebServer(input: WebServerInput): Promise<void> {
+  const err = input.err ?? process.stderr;
+  const handle = createWebHandler(input);
+  let server: ReturnType<typeof Bun.serve>;
+  try {
+    server = Bun.serve({
+      hostname: input.settings.host,
+      port: input.port ?? input.settings.port,
+      // SSE streams are long-lived; pings keep proxies happy instead.
+      idleTimeout: 0,
+      fetch(req, srv) {
+        return handle(req, srv.requestIP(req)?.address);
+      },
+    });
+  } catch (e) {
+    err.write(
+      `warning: web channel for '${input.persona}' could not listen on ${input.settings.host}:${input.settings.port}: ${(e as Error).message}\n`,
+    );
+    return;
+  }
+  const port = server.port ?? input.settings.port;
+  log.info("web: listening", { persona: input.persona, host: input.settings.host, port });
+  input.out?.write(`web channel for '${input.persona}' on http://${input.settings.host}:${port}\n`);
+  input.onListening?.(port);
+  await new Promise<void>((done) => {
+    if (input.signal.aborted) return done();
+    input.signal.addEventListener("abort", () => done(), { once: true });
+  });
+  server.stop(true);
+}

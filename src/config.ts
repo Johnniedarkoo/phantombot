@@ -993,7 +993,28 @@ export interface Config {
    * and lives in the persona vault as `AGENT_ROOM_TOKEN`, never here.
    */
   agentRoom?: AgentRoomSettings;
+
+  /**
+   * Web channel (`[channels.web]`): the phone-first PWA served on loopback
+   * behind Tailscale Serve. Absent unless the table is stated with at least
+   * one allowed login. See docs/web-channel.md.
+   */
+  web?: WebChannelSettings;
 }
+
+/** Settings for the web channel. */
+export interface WebChannelSettings {
+  /** Loopback host the backend binds. Always 127.0.0.1 or ::1. */
+  host: string;
+  /** Loopback port. Default 7790. */
+  port: number;
+  /** `Tailscale-User-Login` values treated as the trusted principal. */
+  allowedLogins: string[];
+  /** Optional folder to serve the app from instead of the embedded copy (live tweaking). */
+  appDir?: string;
+}
+
+export const DEFAULT_WEB_PORT = 7790;
 
 /** Settings for the agent-room channel. */
 export interface AgentRoomSettings {
@@ -1812,6 +1833,42 @@ export async function loadConfig(persona?: string): Promise<Config> {
     p2p: buildP2PConfig(tomlP2p),
 
     agentRoom: buildAgentRoomConfig(tomlChannels.agent_room),
+
+    web: buildWebChannelConfig(tomlChannels.web),
+  };
+}
+
+/**
+ * `[channels.web]` → settings, or undefined when absent or no login is
+ * allowed. The backend trusts the `Tailscale-User-Login` header Serve sets,
+ * which is only sound when nothing but Serve can reach it, so a
+ * non-loopback `listen` is a configuration error, not a warning.
+ */
+export function buildWebChannelConfig(raw: unknown): WebChannelSettings | undefined {
+  if (raw === undefined) return undefined;
+  if (!isTomlTable(raw)) throw new Error("[channels.web] must be a TOML table");
+  const logins = (asStringArray(raw.allowed_logins) ?? [])
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (logins.length === 0) return undefined;
+  const listen = asString(raw.listen)?.trim() || `127.0.0.1:${DEFAULT_WEB_PORT}`;
+  const m = /^(?:\[([^\]]+)\]|([^:]+)):(\d{1,5})$/.exec(listen);
+  if (!m) throw new Error(`[channels.web] listen must be host:port, got "${listen}"`);
+  const host = (m[1] ?? m[2])!;
+  const port = Number(m[3]);
+  if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") {
+    throw new Error(
+      `[channels.web] listen must be a loopback address (127.0.0.1 or [::1]); got "${host}". ` +
+        "Expose it with Tailscale Serve instead.",
+    );
+  }
+  if (port < 1 || port > 65535) throw new Error(`[channels.web] invalid port ${port}`);
+  const appDir = asString(raw.app_dir)?.trim();
+  return {
+    host: host === "localhost" ? "127.0.0.1" : host,
+    port,
+    allowedLogins: logins,
+    ...(appDir ? { appDir } : {}),
   };
 }
 

@@ -259,6 +259,12 @@ export interface TurnInput {
    * narration would just bloat the spoken output.
    */
   toolNarration?: boolean;
+  /**
+   * Ask the harness to stream raw model reasoning as ephemeral `reasoning`
+   * chunks (see HarnessChunk). Only the web channel sets it; everything else
+   * leaves reasoning as liveness heartbeats.
+   */
+  streamReasoning?: boolean;
   /** External abort signal from channel layer (e.g. /stop command). Propagated to harnesses. */
   signal?: AbortSignal;
   /**
@@ -1016,6 +1022,7 @@ async function* runTurnBody(
           startupTimeoutMs: input.startupTimeoutMs,
           mcpMode: input.mcpMode,
           toolsMode: input.toolsMode,
+          ...(input.streamReasoning ? { streamReasoning: true } : {}),
           signal: input.signal,
         },
         {

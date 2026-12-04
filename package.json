@@ -24,6 +24,7 @@
     "build:engine-types": "bun scripts/buildEngineTypes.ts",
     "gen:pi-extension": "bun scripts/genPiExtensionAssets.ts",
     "gen:vscode-vsix": "bun scripts/genVscodeVsix.ts",
+    "gen:web-vendor": "bun scripts/genWebVendor.ts",
     "build": "bun run build:x64",
     "build:x64": "bun scripts/buildLocal.ts --target=bun-linux-x64-baseline --outfile dist/phantombot",
     "build:arm64": "bun scripts/buildLocal.ts --target=bun-linux-arm64 --outfile dist/phantombot-arm64",
