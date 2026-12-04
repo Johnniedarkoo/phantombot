@@ -13,16 +13,58 @@
   const micBtn = $("mic"), stopBtn = $("stop"), sendBtn = $("send");
   const activityEl = $("activity"), connEl = $("conn");
   const isTouch = matchMedia("(pointer: coarse)").matches;
-
-  // iOS ignores interactive-widget and, when the keyboard opens, scrolls the
-  // visual viewport over the page instead of resizing it, pushing the header
-  // off screen. Pin the (fixed) body to the visual viewport instead.
+  const isIOSTouch = isTouch && /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent);
   const vv = window.visualViewport;
+
   if (vv) {
     const root = document.documentElement.style;
-    // Only animate on iOS touch devices; elsewhere geometry follows instantly.
-    if (isTouch && /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent)) {
-      root.setProperty("--kb-ms", "320ms");
+    if (isIOSTouch) root.setProperty("--kb-ms", "320ms");
+    if (isIOSTouch && (navigator.standalone || matchMedia("(display-mode: standalone)").matches)) {
+      textEl.addEventListener("touchend", (event) => {
+        if (!event.cancelable || event.defaultPrevented || event.touches.length || event.changedTouches.length !== 1 ||
+            document.activeElement === textEl) return;
+
+        // Give iOS a focus target already above the keyboard. Leave a visual
+        // copy in the row until the keyboard starts resizing the viewport.
+        const bounds = textEl.getBoundingClientRect();
+        const preview = textEl.cloneNode(false);
+        preview.removeAttribute("id");
+        preview.setAttribute("aria-hidden", "true");
+        preview.disabled = true;
+        preview.value = textEl.value;
+        Object.assign(preview.style, {
+          position: "absolute", pointerEvents: "none", opacity: "1",
+          left: `${textEl.offsetLeft}px`, top: `${textEl.offsetTop}px`,
+          width: `${bounds.width}px`, height: `${bounds.height}px`,
+        });
+        textEl.after(preview);
+        preview.scrollTop = textEl.scrollTop;
+        const focusTop = $("top").getBoundingClientRect().bottom + 8;
+        textEl.style.transform = `translateY(${focusTop - bounds.top}px)`;
+        textEl.style.opacity = "0";
+        const closedHeight = vv.height;
+
+        function restore() {
+          clearTimeout(timeout);
+          vv.removeEventListener("resize", onResize);
+          textEl.removeEventListener("blur", restore);
+          textEl.removeEventListener("input", restore);
+          textEl.style.removeProperty("transform");
+          textEl.style.removeProperty("opacity");
+          preview.remove();
+        }
+        function onResize() {
+          if (vv.height < closedHeight - 120) restore();
+        }
+        const timeout = setTimeout(restore, 400);
+        vv.addEventListener("resize", onResize);
+        textEl.addEventListener("blur", restore, { once: true });
+        textEl.addEventListener("input", restore, { once: true });
+
+        textEl.focus({ preventScroll: true });
+        if (document.activeElement === textEl) event.preventDefault();
+        else restore();
+      }, { passive: false });
     }
     const fit = () => {
       root.setProperty("--vvh", `${vv.height}px`);

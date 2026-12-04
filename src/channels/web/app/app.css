@@ -26,15 +26,12 @@
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
 html { background: var(--bg); }
-/* Fixed to the visual viewport (--vvh/--vvt set by app.js) so the iOS
-   keyboard cannot scroll the header off screen; only #log scrolls. */
+/* Keep the shell within the visual viewport; only #log scrolls. */
 body {
   position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh);
-  /* iOS reports the final keyboard geometry at once, then animates its pan of
-     the page. Easing top/height on the keyboard's own curve cancels the pan,
-     so the header stays put and the composer rises with the keyboard. */
-  transition: top var(--kb-ms, 0ms) cubic-bezier(.38, .7, .125, 1),
-              height var(--kb-ms, 0ms) cubic-bezier(.38, .7, .125, 1);
+  /* iOS reports the final viewport height in one step. Ease the height to
+     move the composer while the header stays in place. */
+  transition: height var(--kb-ms, 0ms) cubic-bezier(.38, .7, .125, 1);
   background: var(--bg); color: var(--text); font: 16px/1.5 var(--font);
   display: flex; flex-direction: column;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
@@ -100,7 +97,7 @@ form#composer {
 }
 /* Keyboard open: the home-indicator inset is under the keyboard, not here. */
 html.kb form#composer { padding-bottom: 8px; }
-.row { display: flex; align-items: flex-end; gap: 6px; }
+.row { position: relative; display: flex; align-items: flex-end; gap: 6px; }
 textarea {
   flex: 1; resize: none; max-height: 40vh; min-height: 40px; padding: 9px 12px;
   border-radius: 20px; border: 1px solid var(--line); background: var(--panel);
