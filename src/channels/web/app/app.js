@@ -20,6 +20,10 @@
   const vv = window.visualViewport;
   if (vv) {
     const root = document.documentElement.style;
+    // Only animate on iOS touch devices; elsewhere geometry follows instantly.
+    if (isTouch && /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent)) {
+      root.setProperty("--kb-ms", "320ms");
+    }
     const fit = () => {
       root.setProperty("--vvh", `${vv.height}px`);
       root.setProperty("--vvt", `${vv.offsetTop}px`);

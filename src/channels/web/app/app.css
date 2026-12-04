@@ -30,6 +30,11 @@ html { background: var(--bg); }
    keyboard cannot scroll the header off screen; only #log scrolls. */
 body {
   position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh);
+  /* iOS reports the final keyboard geometry at once, then animates its pan of
+     the page. Easing top/height on the keyboard's own curve cancels the pan,
+     so the header stays put and the composer rises with the keyboard. */
+  transition: top var(--kb-ms, 0ms) cubic-bezier(.38, .7, .125, 1),
+              height var(--kb-ms, 0ms) cubic-bezier(.38, .7, .125, 1);
   background: var(--bg); color: var(--text); font: 16px/1.5 var(--font);
   display: flex; flex-direction: column;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
