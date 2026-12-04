@@ -1,0 +1,132 @@
+# Web channel + PWA — design note (draft for agreement)
+
+Status: proposal, nothing built yet. Branch `web-channel`, based on the exact
+source of the running daemon.
+
+## 0. Source base (found)
+
+The deployed `phantombot.exe` (`v1.1.430-local+gc3ebb4587c8d`) was built by
+`scripts/buildLocal.ts` from the clone at
+`D:\code\LocalLLM\.local\stack-update-20261108\phantombot`, branch
+`codex/stack-maintenance-20261108`, HEAD `c3ebb45` (clean tracked tree, so no
+`.dirty` suffix). History: `0fa9ee1` (local/native-pi, agent-room) →
+`2378076` → `78085f9` → `c3ebb45`. That clone's `origin` is `D:\code\phantombot`,
+but `c3ebb45` was never pushed back, which is why no checkout had it. This
+branch was created from that exact commit.
+
+## 1. Shape
+
+```
+phone (PWA) ──HTTPS──> Tailscale Serve :9443 ──> 127.0.0.1:7790  (phantombot run, web listener)
+                       adds Tailscale-User-Login
+```
+
+- New adapter `src/channels/web/` (`server.ts`, `auth.ts`, `events.ts`,
+  `uploads.ts`) plus static PWA in `src/channels/web/app/` (plain HTML/JS/CSS,
+  no build step, so it can be tweaked in minutes like the old LocalLLM UI;
+  embedded into the compiled binary, overridable from a folder for dev).
+- Started by `phantombot run` like agent-room: opt-in per served persona with
+  `[channels.web]` in the persona `config.toml`. Additive; never takes siblings
+  down; Telegram keeps running untouched.
+- Turns go through `runTurn` (orchestrator) exactly like TUI/PhantomChat, so
+  memory, retrieval, threat perimeter, digests, /model etc. all behave the same.
+  Conversation key `web:<login>` (one thread per owner; "new chat" = `/reset`).
+
+```toml
+[channels.web]
+listen = "127.0.0.1:7790"          # loopback only; refused otherwise
+allowed_logins = ["you@github"]    # Tailscale-User-Login values = trusted principal
+# app_dir = "D:/code/.../app"      # optional: serve UI from disk for live tweaking
+```
+
+## 2. Auth
+
+- Backend binds loopback only (refuses non-loopback `listen`).
+- Every request must carry `Tailscale-User-Login` (set by Serve, which strips
+  any client-supplied copy). Login in `allowed_logins` → **trusted** (same tier
+  as an allowlisted Telegram user: no screen, slash commands allowed). Anything
+  else → 403. No relay/untrusted tier in milestone 1.
+- Requests from loopback without the header (e.g. a local curl) are refused
+  unless `PHANTOMBOT_WEB_DEV_LOGIN` is set — used only for local testing.
+- Serve on a new port **:9443** (`tailscale serve --bg --https=9443
+  http://127.0.0.1:7790`); existing :443/:8443/:10006/:10443 untouched.
+
+## 3. API + streaming events
+
+- `GET /` PWA; `GET /api/history?before=` past turns (from the memory store).
+- `POST /api/turn` (multipart: `text`, optional `image[]`, optional `audio`)
+  → `{turnId}`; returns 409 if a turn is in flight (queue later).
+- `GET /api/events` — **SSE** (simpler than WebSocket, auto-reconnect, works
+  through Serve). Events per turn:
+  - `turn.start {turnId}`
+  - `text.delta {text}` — the answer streams into ONE message
+  - `thinking.delta {text}` — collapsible "Thinking" section (see §4)
+  - `tool.start {id,title,kind}` / `tool.end {id}` — collapsible "Tools" list
+  - `status {note}` — activity line (heartbeat/replay liveness)
+  - `turn.done {finalText}` — authoritative final Markdown replaces the stream
+  - `turn.error {message}`
+- No segmenter, no narration bubbles: the web channel simply does not use
+  `StreamSegmenter`/narration controller. Text before a tool boundary is shown
+  inside the same message (dimmed as "progress" until `turn.done` reconciles).
+- `POST /api/stop` = `/stop`. Slash commands typed in the box go through the
+  same `handleSlashCommand` Telegram uses.
+- Client: markdown-it + highlight.js (vendored, no CDN), message list, input
+  bar with camera/gallery and mic buttons. Last N turns cached in IndexedDB.
+
+## 4. Visible reasoning — needs a decision
+
+Today Pi's `thinking_delta` becomes a payload-less `heartbeat`; reasoning only
+surfaces as sampled `replay` chunks after a quiet window (#551), deliberately
+ephemeral. Options:
+
+- **A (recommended):** add an opt-in ephemeral chunk `{type:"reasoning", text}`
+  emitted by the Pi parser only when the request asks for it
+  (`HarnessRequest.streamReasoning`, set only by the web channel). Same rules
+  as `replay`: never persisted, never logged, never in the final reply.
+  Other channels unchanged.
+- B: only show the existing `replay` samples (no harness change, but patchy).
+
+## 5. Images
+
+Uploads (camera or gallery, client-side downscaled to ≤2048 px JPEG) are saved
+to the persona inbox like PhantomChat/Telegram attachments, and the turn gets
+`caption\n\n[attached: <abs path>]`. Qwen4 vision via Pi reads it the same way
+it reads Telegram photos today. Size cap 20 MB.
+
+## 6. Voice
+
+PhantomChat/Telegram path: `sttSupport(config)` → `transcribe(config, audio,
+mime)` in `src/lib/audio.ts`. Providers: `elevenlabs`, `openai-compatible`
+(`/audio/transcriptions`), `none` (current: `/status` shows `voice: none`).
+The browser records with MediaRecorder (webm/opus on Android, mp4/aac on iOS)
+and posts the file; the web channel calls the same `transcribe`.
+
+**Needed for voice:** an STT endpoint. Cheapest local option: a
+whisper-compatible server (e.g. `whisper.cpp` server or `faster-whisper` with
+an OpenAI-compatible API) on CPU with a small/base model (~0.5–1 GB RAM), run
+by Server Launcher, then `[voice] provider = "openai-compatible"` pointing at
+it. Alternatively ElevenLabs (paid, key in vault). Until configured, the mic
+button is hidden and the server answers like PhantomChat ("voice unavailable").
+Also optional: browser Web Speech API dictation into the text box (no server,
+but sends audio to Google on Android).
+
+## 7. Proactive messages / web push (milestone 2)
+
+- PWA registers a service worker + Web Push subscription (VAPID keys stored in
+  the persona vault: `WEB_PUSH_VAPID_PRIVATE`; public key served to the app).
+- Web channel registers as a recipient for `phantombot notify` / task wakes,
+  stores the message in the conversation, then sends a push (title + first
+  line). Tapping opens the PWA on that message. Push payloads go through the
+  browser vendor's push service (Google FCM / Apple), encrypted end-to-end per
+  the Web Push spec; text only, no attachments.
+- Telegram stays the notify target until you switch; then both, then web only.
+
+## 8. Testing (milestone 1)
+
+- Unit tests: auth (login gate, loopback-only, header absent), event mapping
+  from `HarnessChunk` → SSE, upload handling, config parsing, `run` wiring.
+- Live test: separate dev instance (`bun run src/index.ts run`) with its own
+  XDG config/data dirs, `PHANTOMBOT_SANDBOX=1`, a test persona (not
+  `pineapple_claire`), on port 7791 and no Tailscale Serve — so the live
+  daemon, its runLock and its memory are never touched.
+- No deploy, restart or Serve change without your OK.
