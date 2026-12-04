@@ -13,6 +13,23 @@
   const micBtn = $("mic"), stopBtn = $("stop"), sendBtn = $("send");
   const activityEl = $("activity"), connEl = $("conn");
   const isTouch = matchMedia("(pointer: coarse)").matches;
+
+  // iOS ignores interactive-widget and, when the keyboard opens, scrolls the
+  // visual viewport over the page instead of resizing it, pushing the header
+  // off screen. Pin the (fixed) body to the visual viewport instead.
+  const vv = window.visualViewport;
+  if (vv) {
+    const root = document.documentElement.style;
+    const fit = () => {
+      root.setProperty("--vvh", `${vv.height}px`);
+      root.setProperty("--vvt", `${vv.offsetTop}px`);
+      document.documentElement.classList.toggle("kb", window.innerHeight - vv.height > 120);
+      if (window.scrollY) window.scrollTo(0, 0);
+    };
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    fit();
+  }
   const ATTACHED = /^\[attached: (.+)\]$/gm;
 
   let info = { persona: "", voice: false, maxImages: 6 };

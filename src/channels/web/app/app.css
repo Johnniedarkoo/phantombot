@@ -24,10 +24,14 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+html { background: var(--bg); }
+/* Fixed to the visual viewport (--vvh/--vvt set by app.js) so the iOS
+   keyboard cannot scroll the header off screen; only #log scrolls. */
 body {
+  position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh);
   background: var(--bg); color: var(--text); font: 16px/1.5 var(--font);
-  display: flex; flex-direction: column; height: 100dvh;
+  display: flex; flex-direction: column;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
@@ -89,6 +93,8 @@ form#composer {
   flex: none; border-top: 1px solid var(--line); background: var(--bg);
   padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
 }
+/* Keyboard open: the home-indicator inset is under the keyboard, not here. */
+html.kb form#composer { padding-bottom: 8px; }
 .row { display: flex; align-items: flex-end; gap: 6px; }
 textarea {
   flex: 1; resize: none; max-height: 40vh; min-height: 40px; padding: 9px 12px;
