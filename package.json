@@ -25,9 +25,9 @@
     "gen:pi-extension": "bun scripts/genPiExtensionAssets.ts",
     "gen:vscode-vsix": "bun scripts/genVscodeVsix.ts",
     "build": "bun run build:x64",
-    "build:x64": "bun build --compile --target=bun-linux-x64-baseline ./src/index.ts --outfile dist/phantombot",
-    "build:arm64": "bun build --compile --target=bun-linux-arm64 ./src/index.ts --outfile dist/phantombot-arm64",
-    "build:win": "bun build --compile --target=bun-windows-x64 ./src/index.ts --outfile dist/phantombot.exe",
+    "build:x64": "bun scripts/buildLocal.ts --target=bun-linux-x64-baseline --outfile dist/phantombot",
+    "build:arm64": "bun scripts/buildLocal.ts --target=bun-linux-arm64 --outfile dist/phantombot-arm64",
+    "build:win": "bun scripts/buildLocal.ts --target=bun-windows-x64 --outfile dist/phantombot.exe",
     "tui:sandbox": "bun src/dev/tui-sandbox.ts"
   },
   "dependencies": {

@@ -64,6 +64,15 @@ suppressed at the MCP API layer.
 
 The build target **must remain `bun-linux-x64-baseline`** (not plain `bun-linux-x64`). The supervisor box that runs kai is pre-AVX2 silicon; the non-baseline binary SIGILLs on launch there. If you "optimise" to plain x64, you'll break production. See PR #37 for the post-mortem.
 
+Local builds use the `bun run build:*` scripts, including `bun run build:win`.
+They report `<upstream-base>-local+g<commit>[.dirty]` using the nearest
+`v1.1.*` release tag on the first-parent history and the current Git commit.
+The dirty suffix marks changes to tracked source. Keep upstream release tags
+available when integrating a new base. Official CI keeps its existing
+placeholder substitution and calls the compiler directly. Source builds
+report newer upstream releases through notifications and `update --check`.
+Integrate changes in Git and rebuild to take an upstream update.
+
 ## Repo layout
 
 ```

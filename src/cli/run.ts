@@ -659,6 +659,8 @@ export async function runRun(input: RunInput = {}): Promise<number> {
     return 1;
   }
 
+  log.info("run: daemon starting", { version: VERSION, pid: process.pid });
+
   // Windows self-update leaves the previous binary renamed aside as
   // `${exe}.old` (a running .exe can't be deleted, so the swap moves it out of
   // the way). It's unlocked once the old process has exited, so this freshly-

@@ -146,7 +146,7 @@ flowchart TD
 | `phantombot notify …` | Send a material background update to configured owners. |
 | `phantombot doctor` | Check channels, timers, connectors, harnesses, and memory health. |
 | `phantombot start\|stop\|restart\|logs` | Manage the installed service. |
-| `phantombot update` | Check for or install a verified release. |
+| `phantombot update` | Check for or install a verified release. Source builds support `update --check` only. |
 
 Use live help for flags and subcommands; it is always more current than copied
 documentation:

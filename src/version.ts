@@ -41,4 +41,22 @@
  * here will produce wrong update prompts.
  */
 
-export const VERSION = "0.1.0-dev";
+declare const PHANTOMBOT_LOCAL_VERSION: string | undefined;
+const releaseVersion = "0.1.0-dev";
+export const VERSION = typeof PHANTOMBOT_LOCAL_VERSION === "undefined"
+  ? releaseVersion
+  : PHANTOMBOT_LOCAL_VERSION;
+
+export const SOURCE_UPDATE_GUIDANCE =
+  "Self-update is disabled for source builds. Integrate the release in Git and rebuild locally.";
+
+export function isSourceBuild(version: string): boolean {
+  return version.endsWith("-dev") || version.includes("-local+");
+}
+
+export function hasUpstreamUpdate(current: string, offered: string): boolean {
+  const base = /^1\.1\.(\d+)-local\+/.exec(current);
+  const release = /^1\.1\.(\d+)$/.exec(offered);
+  if (base) return release !== null && Number(release[1]) > Number(base[1]);
+  return offered !== current;
+}

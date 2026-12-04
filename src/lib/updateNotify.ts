@@ -1,3 +1,4 @@
+import { hasUpstreamUpdate, isSourceBuild, SOURCE_UPDATE_GUIDANCE } from "../version.ts";
 /**
  * Update lifecycle: pending-update marker + once-per-version notifications.
  *
@@ -316,6 +317,8 @@ export interface UpdateFlowResult {
 export async function runUpdateFlow(
   input: RunUpdateFlowInput,
 ): Promise<UpdateFlowResult> {
+  if (isSourceBuild(input.currentVersion)) return { reply: SOURCE_UPDATE_GUIDANCE };
+
   const procPlatform = input.procPlatform ?? process.platform;
   const procArch = input.procArch ?? process.arch;
   const target = detectSupportedTarget(procPlatform, procArch);
@@ -498,7 +501,7 @@ export async function checkAndNotifyOnce(
   const release = r.release;
   const now = input.now ?? new Date();
 
-  if (release.version === input.currentVersion) {
+  if (!hasUpstreamUpdate(input.currentVersion, release.version)) {
     return { status: "already_current", latestVersion: release.version };
   }
 
@@ -534,7 +537,7 @@ export async function checkAndNotifyOnce(
   const message =
     `📦 phantombot ${release.tag} is available ` +
     `(you're on ${input.currentVersion}).\n\n` +
-    `Send /update to install it.`;
+    (isSourceBuild(input.currentVersion) ? SOURCE_UPDATE_GUIDANCE : "Send /update to install it.");
 
   let sent = 0;
   for (const chatId of tg.allowedUserIds) {

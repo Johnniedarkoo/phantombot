@@ -52,7 +52,7 @@ import {
   type EnsureUnitsCurrentResult,
 } from "../lib/systemd.ts";
 import type { WriteSink } from "../lib/io.ts";
-import { VERSION } from "../version.ts";
+import { hasUpstreamUpdate, isSourceBuild, SOURCE_UPDATE_GUIDANCE, VERSION } from "../version.ts";
 
 export interface RunUpdateInput {
   check?: boolean;
@@ -132,6 +132,10 @@ export async function runUpdate(input: RunUpdateInput = {}): Promise<number> {
   const out = input.out ?? process.stdout;
   const err = input.err ?? process.stderr;
   const currentVersion = input.currentVersion ?? VERSION;
+  if (!input.check && isSourceBuild(currentVersion)) {
+    err.write(`${SOURCE_UPDATE_GUIDANCE}\n`);
+    return 1;
+  }
   const procArch = input.procArch ?? process.arch;
   const procPlatform = input.procPlatform ?? process.platform;
   const target = detectSupportedTarget(procPlatform, procArch);
@@ -160,7 +164,7 @@ export async function runUpdate(input: RunUpdateInput = {}): Promise<number> {
   // Accept both the POSIX `phantombot` and the Windows `phantombot.exe`.
   const binBase = basename(binPath).toLowerCase();
   const binStem = binBase.endsWith(".exe") ? binBase.slice(0, -4) : binBase;
-  if (binStem !== "phantombot") {
+  if (binStem !== "phantombot" && !(input.check && isSourceBuild(currentVersion))) {
     err.write(
       `not a phantombot binary at ${binPath} (basename=${basename(binPath)}). ` +
         `Are you running from source via 'bun src/index.ts'? ` +
@@ -186,7 +190,11 @@ export async function runUpdate(input: RunUpdateInput = {}): Promise<number> {
   //    stable, and the stable release it should land on has a LOWER version
   //    number than the preview build it is running. A `>` compare here would
   //    strand that host on the bad build. See lib/githubReleases.ts.
-  if (release.version === currentVersion) {
+  if (!hasUpstreamUpdate(currentVersion, release.version)) {
+    if (isSourceBuild(currentVersion)) {
+      out.write(`No newer upstream release for ${currentVersion} (${channel} channel).\n`);
+      return 0;
+    }
     out.write(`Already on ${release.tag}${channelSuffix(channel, release)}.\n`);
     return 0;
   }
@@ -194,10 +202,11 @@ export async function runUpdate(input: RunUpdateInput = {}): Promise<number> {
   // 3. --check just reports.
   if (input.check) {
     out.write(
-      `Update available: ${currentVersion} → ${release.version}` +
+      `${isSourceBuild(currentVersion) ? "Upstream update available" : "Update available"}: ${currentVersion} → ${release.version}` +
         `${channelSuffix(channel, release)}\n`,
     );
     out.write(`  asset:  ${release.binary.name} (${formatBytes(release.binary.size)})\n`);
+    if (isSourceBuild(currentVersion)) out.write(`${SOURCE_UPDATE_GUIDANCE}\n`);
     return 2;
   }
 
