@@ -98,6 +98,9 @@ to the persona inbox like PhantomChat/Telegram attachments, and the turn gets
 `caption\n\n[attached: <abs path>]`. Qwen4 vision via Pi reads it the same way
 it reads Telegram photos today. Size cap 20 MB.
 
+See the [multi-image delivery plan](web-multi-image-plan.md) for passing the
+uploaded files directly to the vision model.
+
 ## 6. Voice
 
 PhantomChat/Telegram path: `sttSupport(config)` → `transcribe(config, audio,
