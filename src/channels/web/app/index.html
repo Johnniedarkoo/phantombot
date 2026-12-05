@@ -15,20 +15,27 @@
 </head>
 <body>
   <header id="top">
-    <div class="who"><span id="persona">…</span><span id="conn" class="dot" title="connection"></span></div>
+    <div class="header-row">
+      <div class="who"><span id="persona">…</span><span id="conn" class="dot" title="connection"></span></div>
+      <div class="appearance">
+        <button type="button" id="compact" aria-label="Compact chat text" aria-pressed="false" title="Compact chat text">Aa</button>
+        <button type="button" id="retro" aria-label="8-bit theme" aria-pressed="false" title="8-bit theme">8-bit</button>
+      </div>
+    </div>
     <div id="activity" class="activity" hidden></div>
   </header>
 
   <main id="log" aria-live="polite"></main>
 
   <form id="composer" autocomplete="off">
+    <ul id="command-menu" role="listbox" aria-label="Slash commands" hidden></ul>
     <div id="previews" class="previews" hidden></div>
     <div class="row">
       <button type="button" id="attach" class="icon" aria-label="Add photo" title="Add photo">
         <svg viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/></svg>
       </button>
       <input type="file" id="file" accept="image/*" multiple hidden>
-      <textarea id="text" rows="1" placeholder="Message"></textarea>
+      <textarea id="text" rows="1" placeholder="Message" aria-label="Message" aria-autocomplete="list" aria-controls="command-menu"></textarea>
       <button type="button" id="mic" class="icon" aria-label="Record voice" title="Record voice" hidden>
         <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
       </button>

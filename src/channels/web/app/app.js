@@ -3,8 +3,7 @@
  * Single source of truth is the SSE stream (/api/events): user bubbles come
  * from `turn.start`, the answer from `text`/`thinking`/`tool` events, and the
  * final Markdown from `done`. POSTs only start things; their JSON is used for
- * errors. On every reconnect the page reloads history and re-applies the
- * in-flight snapshot, so a phone that slept mid-turn catches up. */
+ * errors. Reconnects use the in-flight snapshot to catch up with the stream. */
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -135,6 +134,29 @@
   // ---------- helpers ----------
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
   const scroll = (force) => { if (force || nearBottom()) log.scrollTop = log.scrollHeight; };
+  function bindAppearance(id, attribute) {
+    const button = $(id);
+    const root = document.documentElement;
+    const key = `phantombot.web.${id}`;
+    const apply = (enabled) => {
+      root.toggleAttribute(attribute, enabled);
+      button.setAttribute("aria-pressed", String(enabled));
+    };
+    try { apply(localStorage.getItem(key) === "true"); } catch { /* storage unavailable */ }
+    button.addEventListener("click", () => {
+      const atBottom = nearBottom();
+      const logTop = log.getBoundingClientRect().top;
+      const anchor = atBottom ? null : Array.from(log.children).find((msg) => msg.getBoundingClientRect().bottom > logTop);
+      const anchorTop = anchor?.getBoundingClientRect().top;
+      const enabled = !root.hasAttribute(attribute);
+      apply(enabled);
+      if (atBottom) scroll(true);
+      else if (anchor) log.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+      try { localStorage.setItem(key, String(enabled)); } catch { /* storage unavailable */ }
+    });
+  }
+  bindAppearance("compact", "data-compact");
+  bindAppearance("retro", "data-retro");
   const fmtTime = (at) => at ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   function toast(msg, ms = 3500) {
     toastEl.textContent = msg; toastEl.hidden = false;
@@ -216,6 +238,14 @@
     log.appendChild(userEl(user, at));
     const el = assistantEl("", 0);
     el.querySelector(".body").classList.add("cursor");
+    const thinking = el.querySelector(".thinking");
+    function followOnFirstOpen() {
+      if (!thinking.open) return;
+      const inner = thinking.querySelector(".inner");
+      inner.scrollTop = inner.scrollHeight;
+      thinking.removeEventListener("toggle", followOnFirstOpen);
+    }
+    thinking.addEventListener("toggle", followOnFirstOpen);
     log.appendChild(el);
     current = { turnId, el, text: "", thinking: "", tools: [], raf: 0 };
     setBusy(true);
@@ -225,55 +255,66 @@
 
   function paint() {
     if (!current || current.raf) return;
-    current.raf = requestAnimationFrame(() => {
-      if (!current) return;
-      current.raf = 0;
-      const stick = nearBottom();
-      const el = current.el;
-      el.querySelector(".body").innerHTML = md(current.text);
-      const th = el.querySelector(".thinking");
-      if (current.thinking) {
-        th.hidden = false;
-        const inner = th.querySelector(".inner");
-        inner.textContent = current.thinking;
-        if (th.open) inner.scrollTop = inner.scrollHeight;
-      }
-      const tl = el.querySelector(".tools");
-      if (current.tools.length) {
-        tl.hidden = false;
-        tl.querySelector("summary").textContent = `Tools (${current.tools.length})`;
-        tl.querySelector("ol").innerHTML = current.tools.map((t) =>
-          `<li class="${t.ms === undefined && !current.ended ? "running" : ""}">${esc(t.title)}${t.ms !== undefined ? ` <span class="ms">${(t.ms / 1000).toFixed(1)}s</span>` : ""}</li>`).join("");
-      }
-      if (stick) scroll(true);
+    const turn = current;
+    turn.raf = requestAnimationFrame(() => {
+      turn.raf = 0;
+      if (current === turn) renderTurn(turn);
     });
+  }
+
+  function renderTurn(turn) {
+    const { el, text, thinking, tools, ended } = turn;
+    const th = el.querySelector(".thinking");
+    const inner = th.querySelector(".inner");
+    const readingThinking = th.open && inner.scrollHeight - inner.clientHeight - inner.scrollTop > 1;
+    const stick = !readingThinking && nearBottom();
+    el.querySelector(".body").innerHTML = md(text);
+    if (thinking) {
+      th.hidden = false;
+      const trace = inner.firstChild;
+      const added = thinking.slice(trace?.length ?? 0);
+      if (added) {
+        // Keep the text node and leave scrollTop alone while the user is reading.
+        if (trace) trace.appendData(added);
+        else inner.append(added);
+        if (th.open && !readingThinking) inner.scrollTop = inner.scrollHeight;
+      }
+    }
+    const tl = el.querySelector(".tools");
+    if (tools.length) {
+      tl.hidden = false;
+      tl.querySelector("summary").textContent = `Tools (${tools.length})`;
+      tl.querySelector("ol").innerHTML = tools.map((t) =>
+        `<li class="${t.ms === undefined && !ended ? "running" : ""}">${esc(t.title)}${t.ms !== undefined ? ` <span class="ms">${(t.ms / 1000).toFixed(1)}s</span>` : ""}</li>`).join("");
+    }
+    if (stick) scroll(true);
   }
 
   function endTurn(finalText, error) {
     if (!current) { setBusy(false); return; }
     if (current.raf) cancelAnimationFrame(current.raf);
-    current.raf = 0;
     if (typeof finalText === "string") current.text = finalText || current.text;
     current.ended = true;
     const el = current.el;
-    paint();
-    requestAnimationFrame(() => {
-      el.querySelector(".body").classList.remove("cursor");
-      el.querySelector(".time").textContent = fmtTime(Date.now());
-      if (error) {
-        const e = document.createElement("div");
-        e.className = "error"; e.textContent = "⚠️ " + error;
-        el.insertBefore(e, el.querySelector(".time"));
-      }
-    });
-    paint();
+    el.querySelector(".body").classList.remove("cursor");
+    el.querySelector(".time").textContent = fmtTime(Date.now());
+    if (error) {
+      const e = document.createElement("div");
+      e.className = "error"; e.textContent = "⚠️ " + error;
+      el.insertBefore(e, el.querySelector(".time"));
+    }
+    // Done can arrive in the same frame as the last thinking and tool events.
+    renderTurn(current);
     current = null;
     setBusy(false);
   }
 
   function applySnapshot(t) {
-    if (!t) { if (current) endTurn(); return; }
-    beginTurn(t.turnId, t.user, t.at);
+    if (!t) { endTurn(); return; }
+    if (current?.turnId !== t.turnId) {
+      if (current) endTurn();
+      beginTurn(t.turnId, t.user, t.at);
+    }
     current.text = t.text; current.thinking = t.thinking;
     current.tools = t.tools.map((x) => ({ title: x.title, ms: x.ms }));
     if (t.status) setActivity(t.status);
@@ -281,63 +322,172 @@
   }
 
   // ---------- events ----------
-  let es = null, firstSnapshot = true;
   function connect() {
-    es = new EventSource("api/events");
+    const es = new EventSource("api/events");
+    let pendingEvents;
+    function on(type, apply) {
+      es.addEventListener(type, (e) => {
+        if (!e.data) return; // A transport error has no event data.
+        const data = JSON.parse(e.data);
+        if (pendingEvents) pendingEvents.push({ type, apply, data });
+        else apply(data);
+      });
+    }
     es.onopen = () => connEl.className = "dot on";
     es.onerror = () => connEl.className = "dot off";
     es.addEventListener("snapshot", async (e) => {
       const { turn } = JSON.parse(e.data);
-      if (!firstSnapshot || !log.childElementCount) await loadHistory();
-      firstSnapshot = false;
-      current = null;
+      if (!pendingEvents && turn && current?.turnId === turn.turnId) {
+        applySnapshot(turn);
+        return;
+      }
+
+      // Events arriving during history load belong after this snapshot.
+      const queued = [];
+      pendingEvents = queued;
+      const messages = await fetchHistory();
+      if (pendingEvents !== queued) return;
+      pendingEvents = undefined;
+      if (messages) {
+        // A fast turn can already be in history by the time the query runs.
+        const liveSince = turn?.at ?? queued.find(({ type }) => type === "turn.start")?.data.at;
+        renderHistory(liveSince === undefined ? messages : messages.filter((m) => m.at < liveSince));
+        current = null;
+      }
       applySnapshot(turn);
+      for (const { apply, data } of queued) apply(data);
     });
-    es.addEventListener("turn.start", (e) => { const d = JSON.parse(e.data); beginTurn(d.turnId, d.user, d.at); });
-    es.addEventListener("text", (e) => {
-      const d = JSON.parse(e.data); if (!current || d.turnId !== current.turnId) return;
+    on("turn.start", (d) => beginTurn(d.turnId, d.user, d.at));
+    on("text", (d) => {
+      if (!current || d.turnId !== current.turnId) return;
       current.text += d.text; setActivity("writing…"); paint();
     });
-    es.addEventListener("thinking", (e) => {
-      const d = JSON.parse(e.data); if (!current || d.turnId !== current.turnId) return;
+    on("thinking", (d) => {
+      if (!current || d.turnId !== current.turnId) return;
       current.thinking += d.text; setActivity("thinking…"); paint();
     });
-    es.addEventListener("tool", (e) => {
-      const d = JSON.parse(e.data); if (!current || d.turnId !== current.turnId) return;
+    on("tool", (d) => {
+      if (!current || d.turnId !== current.turnId) return;
       current.tools[d.index] = { title: d.title }; setActivity(d.title); paint();
     });
-    es.addEventListener("tool.done", (e) => {
-      const d = JSON.parse(e.data); if (!current || d.turnId !== current.turnId) return;
+    on("tool.done", (d) => {
+      if (!current || d.turnId !== current.turnId) return;
       if (current.tools[d.index]) current.tools[d.index].ms = d.ms; paint();
     });
-    es.addEventListener("status", (e) => { const d = JSON.parse(e.data); setActivity(d.note); });
-    es.addEventListener("done", (e) => {
-      const d = JSON.parse(e.data); if (!current || d.turnId !== current.turnId) return;
+    on("status", (d) => setActivity(d.note));
+    on("done", (d) => {
+      if (!current || d.turnId !== current.turnId) return;
       endTurn(d.text);
     });
-    es.addEventListener("error", (e) => {
-      if (!e.data) return; // transport error, handled by onerror
-      const d = JSON.parse(e.data); if (!current || d.turnId !== current.turnId) return;
+    on("error", (d) => {
+      if (!current || d.turnId !== current.turnId) return;
       endTurn(undefined, d.message);
     });
-    es.addEventListener("notice", (e) => { const d = JSON.parse(e.data); log.appendChild(noticeEl(d.text)); scroll(true); });
+    on("notice", (d) => { log.appendChild(noticeEl(d.text)); scroll(true); });
   }
 
-  async function loadHistory() {
+  async function fetchHistory() {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      const r = await fetch("api/history?limit=80");
-      if (r.ok) renderHistory((await r.json()).messages);
+      const r = await fetch("api/history?limit=80", { signal: controller.signal });
+      if (r.ok) return (await r.json()).messages;
     } catch { /* offline; keep what is shown */ }
+    finally { clearTimeout(timeout); }
   }
 
   // ---------- composer ----------
+  // Keep the static shell's suggestions aligned with TELEGRAM_BOT_COMMANDS.
+  const commands = [
+    ["stop", "Stop the current response"],
+    ["reset", "Start fresh and keep chat history"],
+    ["status", "Show harness, uptime, and context"],
+    ["harness", "List or switch harnesses"],
+    ["update", "Install the latest PhantomBot release"],
+    ["restart", "Restart the PhantomBot service"],
+    ["coder", "Switch coding mode"],
+    ["chattiness", "Control progress messages"],
+    ["model", "Show or switch the model"],
+    ["help", "List slash commands"],
+  ];
+  const commandMenu = $("command-menu");
+  let activeCommand = -1;
+
+  function closeCommandMenu() {
+    commandMenu.hidden = true;
+    textEl.removeAttribute("aria-activedescendant");
+  }
+
+  function pickCommand(option) {
+    textEl.value = `/${option.dataset.command} `;
+    textEl.setSelectionRange(textEl.value.length, textEl.value.length);
+    autosize();
+    closeCommandMenu();
+  }
+
+  function showCommandMenu() {
+    closeCommandMenu();
+    activeCommand = -1;
+    if (!/^\/[a-z\d_-]*$/i.test(textEl.value)) return;
+    const prefix = textEl.value.slice(1).toLowerCase();
+    const options = commands.filter(([name]) => name.startsWith(prefix)).map(([name, description]) => {
+      const option = document.createElement("li");
+      option.id = `command-${name}`;
+      option.dataset.command = name;
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", "false");
+      const label = document.createElement("strong");
+      label.textContent = `/${name}`;
+      const detail = document.createElement("span");
+      detail.textContent = description;
+      option.append(label, detail);
+      option.addEventListener("click", () => pickCommand(option));
+      return option;
+    });
+    commandMenu.replaceChildren(...options);
+    commandMenu.hidden = options.length === 0;
+    commandMenu.scrollTop = 0;
+  }
+  // Choosing an item should leave focus and the software keyboard in the composer.
+  commandMenu.addEventListener("mousedown", (e) => e.preventDefault());
+
   function autosize() {
     textEl.style.height = "auto";
     const border = textEl.offsetHeight - textEl.clientHeight;
     textEl.style.height = Math.min(textEl.scrollHeight + border, innerHeight * 0.4) + "px";
   }
-  textEl.addEventListener("input", autosize);
+  textEl.addEventListener("input", () => { autosize(); showCommandMenu(); });
+  textEl.addEventListener("focus", showCommandMenu);
+  textEl.addEventListener("blur", closeCommandMenu);
   textEl.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (!commandMenu.hidden) {
+      const options = commandMenu.children;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeCommandMenu();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        options[activeCommand]?.setAttribute("aria-selected", "false");
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        if (activeCommand < 0 && step < 0) activeCommand = options.length;
+        activeCommand = (activeCommand + step + options.length) % options.length;
+        const option = options[activeCommand];
+        option.setAttribute("aria-selected", "true");
+        textEl.setAttribute("aria-activedescendant", option.id);
+        const top = option.offsetTop - commandMenu.scrollTop;
+        if (top < 0) commandMenu.scrollTop += top;
+        else commandMenu.scrollTop += Math.max(0, top + option.offsetHeight - commandMenu.clientHeight);
+        return;
+      }
+      if (e.key === "Enter" && activeCommand >= 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        pickCommand(options[activeCommand]);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && (!isTouch || e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); }
   });
 
@@ -397,11 +547,12 @@
     fd.set("text", text);
     pending.forEach((p, i) => fd.append("image", p.blob, `photo-${i}.${(p.blob.type.split("/")[1] || "jpg")}`));
     const sent = pending;
-    textEl.value = ""; autosize();
+    textEl.value = ""; autosize(); closeCommandMenu();
     pending = []; renderPreviews();
     const r = await post("api/message", fd);
     if (!r.ok && !r.command) {
       textEl.value = text; autosize();
+      if (document.activeElement === textEl) showCommandMenu();
       pending = sent; renderPreviews();
     } else sent.forEach((p) => URL.revokeObjectURL(p.url));
   });
