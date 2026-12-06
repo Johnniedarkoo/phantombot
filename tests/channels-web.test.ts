@@ -242,6 +242,19 @@ describe("web handler", () => {
     expect(await r.json()).toMatchObject({ persona: "tester", login: "owner@github", voice: false });
   });
 
+  test("a web turn carries the configured prompt-cache settings, like every other chat channel", async () => {
+    const s = scripted([{ type: "done", finalText: "ok" }]);
+    const promptCache = { enabled: true, maxEpochBytes: 130_000 };
+    const h = handlerWith(s.run, { config: { ...config(), promptCache } as Config });
+    const sse = await h(req("/api/events"), LOOP);
+    const reading = readEvents(sse, (n) => n === "done");
+    const fd = new FormData();
+    fd.set("text", "hello");
+    expect((await h(req("/api/message", { method: "POST", body: fd }), LOOP)).status).toBe(202);
+    await reading;
+    expect(s.calls[0]!.promptCache).toEqual(promptCache);
+  });
+
   test("a message streams one answer with thinking and tools, trusted, reasoning requested", async () => {
     const s = scripted([
       { type: "reasoning", text: "let me think" },

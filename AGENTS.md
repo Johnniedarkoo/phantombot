@@ -668,7 +668,15 @@ The epoch's exact-prefix guarantee is about PhantomBot's serialized payload,
 not full backend KV reuse: stateless Pi/Claude/Codex chat-template role
 transitions mean the immediately previous generated assistant response is not
 guaranteed reusable on the following request, though it becomes part of the
-stable serialized prefix on a later request.
+stable serialized prefix on a later request. Two things silently disable the reuse and have both
+shipped once: a chat channel that does not pass `promptCache` to `runTurn` (the
+web channel did not; every channel must), and a payload path that changes per
+turn. Pi inlines its `@<file>` payload as `<file name="<full path>">`, so the
+spill directory is part of the prompt; `createStableHarnessTempDir`
+(`lib/harnessArgvFiles.ts`) keeps it stable per persona and conversation, with a
+random fallback when a second call for the same conversation is in flight. With
+a random path only the system prompt is reused. Tests:
+`tests/channels-web.test.ts`, `tests/lib-harnessArgvFiles.test.ts`.
 
 40. **Persona names are case-sensitive keys even where paths are not (PR #475).** Resolve a configured default through `canonicalPersonaName`, using the exact spelling from the persona-directory listing before it reaches memory, vault, journal, or task namespaces. A unique case-only match is repaired and persisted; multiple case-insensitive matches are ambiguous and must never be guessed. Canonicalisation composes with `defaultPersonaDefect`: a case-matched husk is still defective and must not outrank a usable persona.
 

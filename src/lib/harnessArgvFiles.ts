@@ -36,6 +36,7 @@
  * before this was written.
  */
 
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -192,6 +193,57 @@ export function cleanupPersonaTmpDir(
       // open handle — leave it, sweep the rest.
     }
   }
+}
+
+/** Stable spill dirs currently held by an in-flight harness call (see below). */
+const stableDirsInUse = new Set<string>();
+
+/**
+ * Like {@link createHarnessTempDir}, but the directory NAME is derived from
+ * `key` (persona + conversation) instead of being random, so the same
+ * conversation spills to the same path on every turn.
+ *
+ * This exists for prompt caching, not tidiness: Pi inlines an `@<file>`
+ * positional as `<file name="<full path>">…`, so a random directory puts a
+ * different string ~100 characters into the user message on every turn and
+ * the backend's prefix cache can only reuse the system prompt. With a stable
+ * path the whole conversation prefix matches.
+ *
+ * Two calls for the same key at once (a fact extraction overlapping the next
+ * turn) must not overwrite each other's payload, so the stable directory is
+ * leased in-process; a second concurrent caller falls back to a random
+ * directory and simply loses the cache benefit for that call.
+ */
+export async function createStableHarnessTempDir(
+  baseDir: string | undefined,
+  key: string,
+): Promise<HarnessTempDir> {
+  if (!baseDir) return createHarnessTempDir(baseDir);
+  const name = `phantombot-harness-c${createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
+  const dir = join(baseDir, name);
+  if (stableDirsInUse.has(dir)) return createHarnessTempDir(baseDir);
+  stableDirsInUse.add(dir);
+  try {
+    await mkdir(dir, { recursive: true });
+  } catch (error) {
+    stableDirsInUse.delete(dir);
+    throw error;
+  }
+  let released = false;
+  return {
+    dir,
+    async file(fileName: string, content: string): Promise<string> {
+      const path = join(dir, fileName);
+      await writeFile(path, content, "utf8");
+      return path;
+    },
+    async cleanup(): Promise<void> {
+      if (released) return;
+      released = true;
+      await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
+      stableDirsInUse.delete(dir);
+    },
+  };
 }
 
 /**

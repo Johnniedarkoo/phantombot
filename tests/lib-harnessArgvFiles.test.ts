@@ -17,6 +17,7 @@ import {
   argvNeedsTempFiles,
   cleanupPersonaTmpDir,
   createHarnessTempDir,
+  createStableHarnessTempDir,
   personaTmpDir,
 } from "../src/lib/harnessArgvFiles.ts";
 
@@ -228,5 +229,48 @@ describe("cleanupPersonaTmpDir", () => {
   test("never throws when the tmp dir does not exist", () => {
     const personaDir = join(tmpdir(), `pb-persona-missing-${Date.now()}`);
     expect(() => cleanupPersonaTmpDir(personaDir)).not.toThrow();
+  });
+});
+
+describe("createStableHarnessTempDir", () => {
+  // Pi inlines the payload as `<file name="<full path>">`, so the path is part
+  // of the prompt: it must not change between turns of one conversation.
+  test("the same conversation spills to the same path on every turn", async () => {
+    const base = await mkdtemp(join(tmpdir(), "pb-stable-"));
+    try {
+      const first = await createStableHarnessTempDir(base, "p\0web:a");
+      const p1 = await first.file("payload.md", "turn 1");
+      await first.cleanup();
+      const second = await createStableHarnessTempDir(base, "p\0web:a");
+      const p2 = await second.file("payload.md", "turn 2");
+      expect(p2).toBe(p1);
+      expect(await readFile(p2, "utf8")).toBe("turn 2");
+      await second.cleanup();
+      expect(existsSync(second.dir)).toBe(false);
+      const other = await createStableHarnessTempDir(base, "p\0web:b");
+      expect(other.dir).not.toBe(second.dir);
+      await other.cleanup();
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test("a concurrent call for the same conversation gets its own directory", async () => {
+    const base = await mkdtemp(join(tmpdir(), "pb-stable-"));
+    try {
+      const held = await createStableHarnessTempDir(base, "p\0web:a");
+      const overlap = await createStableHarnessTempDir(base, "p\0web:a");
+      expect(overlap.dir).not.toBe(held.dir);
+      const a = await held.file("payload.md", "first");
+      await overlap.file("payload.md", "second");
+      expect(await readFile(a, "utf8")).toBe("first");
+      await overlap.cleanup();
+      await held.cleanup();
+      const after = await createStableHarnessTempDir(base, "p\0web:a");
+      expect(after.dir).toBe(held.dir);
+      await after.cleanup();
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
   });
 });

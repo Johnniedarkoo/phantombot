@@ -80,7 +80,7 @@ import {
 } from "../lib/harnessRunner.ts";
 import { log } from "../lib/logger.ts";
 import { spawnInNewSession } from "../lib/processGroup.ts";
-import { createHarnessTempDir } from "../lib/harnessArgvFiles.ts";
+import { createHarnessTempDir, createStableHarnessTempDir } from "../lib/harnessArgvFiles.ts";
 import { renderConversationPayload } from "./payload.ts";
 import {
   DEFAULT_REASONING_REPLAY,
@@ -318,7 +318,13 @@ export class PiHarness implements Harness {
     // `--system-prompt <file>` as the system prompt and includes an `@<file>`
     // positional's contents in the message (verified against pi 0.80.3). See
     // harnessArgvFiles.
-    const temp = await createHarnessTempDir(req.tmpBaseDir);
+    //
+    // Pi inlines the `@<file>` as `<file name="<full path>">`, so the path is
+    // part of the prompt: a conversation spills to the same directory every
+    // turn, or the backend's prefix cache breaks right after the system prompt.
+    const temp = req.conversation
+      ? await createStableHarnessTempDir(req.tmpBaseDir, `${req.persona ?? ""}\0${req.conversation}`)
+      : await createHarnessTempDir(req.tmpBaseDir);
     const systemPromptArg = await temp.file("system-prompt.md", req.systemPrompt);
     const payloadArg = `@${await temp.file("payload.md", payload)}`;
     try {

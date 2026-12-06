@@ -182,6 +182,10 @@ export function createWebSession(input: WebSessionInput): WebSession {
       nudgeCap: input.config.harnessNudgeCap,
       toolTimeoutMs: input.config.harnessToolTimeoutMs,
       thinkingTimeoutMs: input.config.harnessThinkingTimeoutMs,
+      // Every chat channel passes this: without it the turn takes the
+      // cache-hostile layout (volatile context inside the system prompt), and
+      // hybrid models then re-process the whole prompt on every turn.
+      promptCache: input.config.promptCache,
       noHistory: false,
       // Trusted: the speaker is an allow-listed tailnet login, the same grant
       // an allow-listed Telegram user gets. No screener is built.
