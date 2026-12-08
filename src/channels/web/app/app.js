@@ -134,6 +134,24 @@
   // ---------- helpers ----------
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
   const scroll = (force) => { if (force || nearBottom()) log.scrollTop = log.scrollHeight; };
+  // When the log gets shorter (the keyboard opening shrinks the shell, or the
+  // composer grows), keep the latest message in view if the reader was at the
+  // bottom. Shrinking doesn't move scrollTop, so without this the newest lines
+  // slide under the composer. `pinned` is sampled on scroll, and only while the
+  // log keeps its height: by the time a resize is visible nearBottom() already
+  // measures the new, shorter log and would wrongly read "scrolled up".
+  let pinned = true;
+  let pinnedHeight = log.clientHeight;
+  log.addEventListener("scroll", () => {
+    if (log.clientHeight === pinnedHeight) pinned = nearBottom();
+  }, { passive: true });
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(() => {
+      if (log.clientHeight === pinnedHeight) return;
+      if (pinned) log.scrollTop = log.scrollHeight;
+      pinnedHeight = log.clientHeight;
+    }).observe(log);
+  }
   function bindAppearance(id, attribute) {
     const button = $(id);
     const root = document.documentElement;
