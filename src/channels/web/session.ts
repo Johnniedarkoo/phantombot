@@ -150,9 +150,30 @@ export function executionMatches(title: string, name: string): boolean {
   return t === n || t.startsWith(`${n}:`) || t.startsWith(`${n} `);
 }
 
-/** Build the text the harness sees for a message with images. */
-export function harnessTextFor(text: string, imagePaths: string[]): string {
+/** How a web message was spoken and will be heard; the model is told so. */
+export interface WebSpeechContext {
+  /** The text came from the app's speech recognition. */
+  dictated?: boolean;
+  /** The app reads the reply aloud with text-to-speech. */
+  spoken?: boolean;
+}
+
+export const DICTATED_NOTE =
+  "[dictated: this message was spoken and transcribed by speech recognition; it may contain recognition errors]";
+export const SPOKEN_NOTE =
+  "[read aloud: the app speaks your reply with text-to-speech. Write for listening: short, natural spoken sentences; " +
+  "no markdown, headings, tables, lists, code, links or emoji. Put anything that must be read on screen in a short " +
+  "separate line and say so.]";
+
+/** Build the text the harness sees for a message with images and speech notes. */
+export function harnessTextFor(
+  text: string,
+  imagePaths: string[],
+  speech: WebSpeechContext = {},
+): string {
   const lines = imagePaths.map((p) => `[attached: ${p}]`);
+  if (speech.dictated) lines.push(DICTATED_NOTE);
+  if (speech.spoken) lines.push(SPOKEN_NOTE);
   const caption = text.trim();
   if (lines.length === 0) return caption;
   return caption ? `${caption}\n\n${lines.join("\n")}` : lines.join("\n");

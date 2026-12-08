@@ -245,9 +245,10 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
 
     const saved = await saveImages(session.conversation, files);
     if (saved instanceof Response) return saved;
+    const dictated = form.get("dictated") === "1";
     const turnId = session.startTurn(
-      { text: trimmed, images: saved.names },
-      harnessTextFor(trimmed, saved.paths),
+      { text: trimmed, images: saved.names, ...(dictated ? { voice: true } : {}) },
+      harnessTextFor(trimmed, saved.paths, { dictated, spoken: form.get("spoken") === "1" }),
       saved.paths,
     );
     if (!turnId) return json({ error: "busy", busy: true }, 409);
@@ -289,7 +290,10 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     }
     const transcript = result.text.trim();
     if (transcribeOnly) return json({ transcript });
-    const turnId = session.startTurn({ text: transcript, images: [], voice: true }, transcript);
+    const turnId = session.startTurn(
+      { text: transcript, images: [], voice: true },
+      harnessTextFor(transcript, [], { dictated: true, spoken: form.get("spoken") === "1" }),
+    );
     if (!turnId) return json({ error: "busy", busy: true }, 409);
     return json({ turnId, transcript }, 202);
   }

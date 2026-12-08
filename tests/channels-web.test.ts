@@ -7,7 +7,14 @@ import { join } from "node:path";
 import { buildWebChannelConfig, type Config, type WebChannelSettings } from "../src/config.ts";
 import { authorizeWebRequest, isLoopbackAddress } from "../src/channels/web/auth.ts";
 import { createWebHandler, runWebServer } from "../src/channels/web/server.ts";
-import { createWebSession, harnessTextFor, webConversationKey, type WebHistoryMessage } from "../src/channels/web/session.ts";
+import {
+  createWebSession,
+  DICTATED_NOTE,
+  harnessTextFor,
+  SPOKEN_NOTE,
+  webConversationKey,
+  type WebHistoryMessage,
+} from "../src/channels/web/session.ts";
 import { EMBEDDED_APP } from "../src/channels/web/assets.ts";
 import type { HarnessChunk } from "../src/harnesses/types.ts";
 import { openMemoryStore, type MemoryStore } from "../src/memory/store.ts";
@@ -212,6 +219,12 @@ describe("web session helpers", () => {
     expect(harnessTextFor("  ", ["/a/1.jpg"])).toBe("[attached: /a/1.jpg]");
     expect(harnessTextFor("hi", [])).toBe("hi");
   });
+
+  test("speech notes tell the model the text was dictated and the reply is read aloud", () => {
+    expect(harnessTextFor("hoi", [], { dictated: true })).toBe(`hoi\n\n${DICTATED_NOTE}`);
+    expect(harnessTextFor("hi", ["/a/1.jpg"], { spoken: true })).toBe(`hi\n\n[attached: /a/1.jpg]\n${SPOKEN_NOTE}`);
+    expect(harnessTextFor("hi", [], { dictated: false, spoken: false })).toBe("hi");
+  });
 });
 
 describe("web handler", () => {
@@ -415,6 +428,19 @@ describe("web handler", () => {
     expect(done).toEqual([0, 1]);
   });
 
+  test("a dictated message sent with read-aloud on carries both speech notes", async () => {
+    const s = scripted([{ type: "done", finalText: "ok" }]);
+    const h = handlerWith(s.run);
+    const fd = new FormData();
+    fd.set("text", "hoe laat is het");
+    fd.set("dictated", "1");
+    fd.set("spoken", "1");
+    const post = await h(req("/api/message", { method: "POST", body: fd }), LOOP);
+    expect(post.status).toBe(202);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(s.calls[0]?.userMessage).toBe(`hoe laat is het\n\n${DICTATED_NOTE}\n${SPOKEN_NOTE}`);
+  });
+
   test("images are saved, referenced in history, and passed to the turn in upload order", async () => {
     const s = scripted([{ type: "done", finalText: "nice cat" }]);
     const h = handlerWith(s.run);
@@ -524,7 +550,7 @@ describe("web handler", () => {
     expect(r.status).toBe(202);
     expect(((await r.json()) as { transcript: string }).transcript).toBe("remind me at five");
     await new Promise((r) => setTimeout(r, 20));
-    expect(s.calls[0]!.userMessage).toBe("remind me at five");
+    expect(s.calls[0]!.userMessage).toBe(`remind me at five\n\n${DICTATED_NOTE}`);
   });
 
   test("transcribe-only voice returns the text and starts no turn, even while busy", async () => {

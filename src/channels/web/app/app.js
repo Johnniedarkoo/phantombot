@@ -181,7 +181,7 @@
   const speech = (() => {
     const btn = $("speak");
     const synth = window.speechSynthesis;
-    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {} };
+    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {}, isOn: () => false };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
     const speaker = PBSpeech.createSpeaker({
       synth, Utterance: SpeechSynthesisUtterance,
@@ -215,6 +215,7 @@
       update: (id, text, final) => { if (on) speaker.update(id, text, final); },
       stop: () => speaker.stop(),
       unlockIfOn: () => { if (on) { speaker.unlock(); unlocked = true; } },
+      isOn: () => on,
     };
   })();
   const fmtTime = (at) => at ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
@@ -686,13 +687,17 @@
     if (!text && pending.length === 0) return;
     const fd = new FormData();
     fd.set("text", text);
+    // Tell the model the text was dictated, and that its reply will be heard.
+    const wasDictated = dictated && !!text;
+    if (wasDictated) fd.set("dictated", "1");
+    if (speech.isOn()) fd.set("spoken", "1");
     pending.forEach((p, i) => fd.append("image", p.blob, `photo-${i}.${(p.blob.type.split("/")[1] || "jpg")}`));
     const sent = pending;
     textEl.value = ""; autosize(); closeCommandMenu();
-    pending = []; renderPreviews();
+    pending = []; renderPreviews(); dictated = false;
     const r = await post("api/message", fd);
     if (!r.ok && !r.command) {
-      textEl.value = text; autosize();
+      textEl.value = text; autosize(); dictated = wasDictated;
       if (document.activeElement === textEl) showCommandMenu();
       pending = sent; renderPreviews();
     } else sent.forEach((p) => URL.revokeObjectURL(p.url));
@@ -706,6 +711,9 @@
   const MAX_RECORDING_MS = 5 * 60 * 1000;
   const micCancelBtn = $("mic-cancel");
   let rec = null, chunks = [], recStart = 0, recTimer = null, recCancelled = false;
+  // True while the message box holds a transcript; cleared when it is emptied or sent.
+  let dictated = false;
+  textEl.addEventListener("input", () => { if (!textEl.value.trim()) dictated = false; });
   const fmtDuration = (ms) => {
     const s = Math.floor(ms / 1000);
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -748,6 +756,7 @@
           if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
           const before = textEl.value.trim();
           textEl.value = before ? `${before} ${body.transcript}` : body.transcript;
+          dictated = true;
           autosize();
           textEl.focus();
           textEl.setSelectionRange(textEl.value.length, textEl.value.length);
