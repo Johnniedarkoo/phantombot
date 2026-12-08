@@ -56,6 +56,10 @@ import { type AudioSupport, synthesize, ttsSupport } from "../lib/audio.ts";
 import type { WriteSink } from "../lib/io.ts";
 import { log } from "../lib/logger.ts";
 import {
+  NOTIFICATION_PREFIX,
+  UNDELIVERED_NOTIFICATION_PREFIX,
+} from "../lib/notificationTurns.ts";
+import {
   openMemoryStore,
   type MemoryStore,
 } from "../memory/store.ts";
@@ -228,7 +232,7 @@ export async function runNotify(input: RunNotifyInput = {}): Promise<number> {
         persona,
         conversation,
         role: "assistant",
-        text: `[notification] ${text}`,
+        text: `${NOTIFICATION_PREFIX} ${text}`,
         // Machine-produced: a notify payload is the persona speaking
         // unprompted, never reviewed by the principal at write time.
         origin: "notification",
@@ -396,7 +400,7 @@ async function notifyViaWebPush(
   let ownedStore: MemoryStore | undefined;
   try {
     const store = input.memory ?? (ownedStore = await openMemoryStore(config.memoryDbPath));
-    const marker = delivered ? "[notification]" : "[notification — not delivered to the phone]";
+    const marker = delivered ? NOTIFICATION_PREFIX : UNDELIVERED_NOTIFICATION_PREFIX;
     for (const login of new Set(web.allowedLogins.map((l) => l.toLowerCase()))) {
       try {
         await store.appendTurn({

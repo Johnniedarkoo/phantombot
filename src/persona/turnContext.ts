@@ -57,6 +57,27 @@ export function buildTurnContext(input: TurnContextInput): string {
   return sections.join("\n\n");
 }
 
+/**
+ * Context block for notifications the persona sent out of band (a scheduled
+ * task wake, background work) since its last reply in this conversation.
+ *
+ * Notifications are written to the conversation by another process. Folding
+ * them into the next turn's context, instead of treating them as rewritten
+ * history, keeps a prompt-cache epoch appending: the prefix the backend
+ * already holds stays valid. After any later rebase they are ordinary
+ * history again.
+ */
+export function buildNotificationContext(notifications: readonly string[]): string | undefined {
+  const lines = notifications.map((n) => n.trim()).filter((n) => n.length > 0);
+  if (lines.length === 0) return undefined;
+  return [
+    "<phantombot_turn_context>",
+    "Notifications you sent to the user since your last reply in this conversation, from scheduled tasks or background work. The user's next message may respond to one of them.",
+    lines.map((n) => `- ${n.replace(/\s*\n\s*/g, " ")}`).join("\n"),
+    "</phantombot_turn_context>",
+  ].join("\n\n");
+}
+
 function appendSection(
   sections: string[],
   heading: string,

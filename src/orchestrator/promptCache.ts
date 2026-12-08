@@ -7,6 +7,8 @@ import {
   type PromptEpochTurn,
 } from "../harnesses/payload.ts";
 import { log } from "../lib/logger.ts";
+import { isNotificationTurn } from "../lib/notificationTurns.ts";
+import { buildNotificationContext } from "../persona/turnContext.ts";
 
 const DEFAULT_HISTORY_LIMIT = 30;
 
@@ -54,6 +56,12 @@ interface EpochState {
   baseHistory: HistoryTurn[];
   canonicalHistory: HistoryTurn[];
   epochTurns: PromptEpochTurn[];
+  /**
+   * Notification turns another process appended before each epoch turn,
+   * parallel to `epochTurns`. They are in canonical history (that is what the
+   * store holds) but reach the model through that turn's context block.
+   */
+  epochNotifications: HistoryTurn[][];
   active: boolean;
 }
 
@@ -65,6 +73,8 @@ export interface PromptCacheEpochPlan {
   readonly epochTurns: readonly PromptEpochTurn[];
   readonly turnContext: string | undefined;
   readonly userMessage: string;
+  /** Out-of-band notification turns folded into `turnContext`. */
+  readonly notifications: readonly HistoryTurn[];
   readonly rebased: boolean;
   readonly retainEpoch: boolean;
   readonly event: PromptCacheEpochEvent;
@@ -148,6 +158,8 @@ export class PromptCacheEpochManager {
     let state = this.states.get(key);
     let rebased = false;
     let reason: PromptCacheReason | undefined;
+    // Notification turns another process appended since the last reply.
+    let outOfBand: HistoryTurn[] = [];
 
     // Epoch state is disposable optimization data. Never trust malformed or
     // inconsistent state when it is found: discard it and let the caller
@@ -178,7 +190,13 @@ export class PromptCacheEpochManager {
         historyTail(state.canonicalHistory, historyLimit),
       )
     ) {
-      reason = "history_changed";
+      const notifications = trailingNotifications(
+        input.history,
+        state.canonicalHistory,
+        historyLimit,
+      );
+      if (notifications) outOfBand = notifications;
+      else reason = "history_changed";
     }
 
     if (reason !== undefined) {
@@ -196,11 +214,12 @@ export class PromptCacheEpochManager {
     }
     if (!state) throw new Error("prompt-cache state was not initialized");
 
+    let turnContext = withNotifications(input.turnContext, outOfBand);
     let promptBytes = estimatePromptBytes({
       systemPrompt: input.systemPrompt,
       history: state.baseHistory,
       epochTurns: state.epochTurns,
-      turnContext: input.turnContext,
+      turnContext,
       userMessage: input.userMessage,
     });
     const projectedEpochBytes =
@@ -230,12 +249,15 @@ export class PromptCacheEpochManager {
         this.states.set(key, state);
         rebased = true;
         reason = "budget";
+        // The rebased base history already holds the notifications.
+        outOfBand = [];
+        turnContext = input.turnContext;
       }
       promptBytes = estimatePromptBytes({
         systemPrompt: input.systemPrompt,
         history: state.baseHistory,
         epochTurns: [],
-        turnContext: input.turnContext,
+        turnContext,
         userMessage: input.userMessage,
       });
       if (promptBytes > input.settings.maxEpochBytes) {
@@ -246,8 +268,9 @@ export class PromptCacheEpochManager {
           epochId: state.epochId,
           baseHistory: state.baseHistory,
           epochTurns: [],
-          turnContext: input.turnContext,
+          turnContext,
           userMessage: input.userMessage,
+          notifications: outOfBand,
           rebased,
           retainEpoch,
           event: "bypass",
@@ -277,8 +300,9 @@ export class PromptCacheEpochManager {
       epochId: state.epochId,
       baseHistory: state.baseHistory,
       epochTurns: state.epochTurns,
-      turnContext: input.turnContext,
+      turnContext,
       userMessage: input.userMessage,
+      notifications: outOfBand,
       rebased,
       retainEpoch,
       event,
@@ -348,7 +372,9 @@ export class PromptCacheEpochManager {
         assistantMessage,
       };
       state.epochTurns.push(nextTurn);
+      state.epochNotifications.push(cloneHistory(plan.notifications));
       state.canonicalHistory.push(
+        ...cloneHistory(plan.notifications),
         { role: "user", text: plan.userMessage },
         { role: "assistant", text: assistantMessage },
       );
@@ -446,7 +472,12 @@ export class PromptCacheEpochManager {
   private newState(
     input: Omit<
       EpochState,
-      "baseHistory" | "canonicalHistory" | "epochTurns" | "active" | "epochId"
+      | "baseHistory"
+      | "canonicalHistory"
+      | "epochTurns"
+      | "epochNotifications"
+      | "active"
+      | "epochId"
     > & { history: readonly HistoryTurn[] },
   ): EpochState {
     const history = cloneHistory(input.history);
@@ -461,6 +492,7 @@ export class PromptCacheEpochManager {
       baseHistory: history,
       canonicalHistory: cloneHistory(history),
       epochTurns: [],
+      epochNotifications: [],
       active: false,
     };
   }
@@ -659,11 +691,18 @@ function isValidEpochState(
     !Array.isArray(state.baseHistory) ||
     !Array.isArray(state.canonicalHistory) ||
     !Array.isArray(state.epochTurns) ||
+    !Array.isArray(state.epochNotifications) ||
+    state.epochNotifications.length !== state.epochTurns.length ||
+    !state.epochNotifications.every(
+      (notes) => Array.isArray(notes) && notes.every(isNotificationTurn),
+    ) ||
     !state.baseHistory.every(isHistoryTurn) ||
     !state.canonicalHistory.every(isHistoryTurn) ||
     !state.epochTurns.every(isPromptEpochTurn) ||
     state.canonicalHistory.length !==
-      state.baseHistory.length + state.epochTurns.length * 2 ||
+      state.baseHistory.length +
+        state.epochTurns.length * 2 +
+        state.epochNotifications.reduce((n, notes) => n + notes.length, 0) ||
     !sameHistory(
       state.baseHistory,
       state.canonicalHistory.slice(0, state.baseHistory.length),
@@ -672,10 +711,20 @@ function isValidEpochState(
     return false;
   }
 
+  let canonicalIndex = state.baseHistory.length;
   for (let index = 0; index < state.epochTurns.length; index++) {
     const epochTurn = state.epochTurns[index];
-    if (!epochTurn) return false;
-    const canonicalIndex = state.baseHistory.length + index * 2;
+    const notes = state.epochNotifications[index];
+    if (!epochTurn || !notes) return false;
+    if (
+      !sameHistory(
+        notes,
+        state.canonicalHistory.slice(canonicalIndex, canonicalIndex + notes.length),
+      )
+    ) {
+      return false;
+    }
+    canonicalIndex += notes.length;
     if (
       state.canonicalHistory[canonicalIndex]?.role !== "user" ||
       state.canonicalHistory[canonicalIndex]?.text !== epochTurn.userMessage ||
@@ -685,8 +734,42 @@ function isValidEpochState(
     ) {
       return false;
     }
+    canonicalIndex += 2;
   }
   return true;
+}
+
+/**
+ * When the only difference from the epoch's canonical history is notification
+ * turns appended at the end (written by `phantombot notify` from another
+ * process), return those turns. Anything else is a real history change.
+ */
+function trailingNotifications(
+  history: readonly HistoryTurn[],
+  canonical: readonly HistoryTurn[],
+  limit: number,
+): HistoryTurn[] | undefined {
+  let count = 0;
+  while (count < history.length && isNotificationTurn(history[history.length - 1 - count]!)) {
+    count++;
+  }
+  if (count === 0) return undefined;
+  const earlier = history.slice(0, history.length - count);
+  if (!sameHistory(earlier, historyTail(canonical, Math.max(0, limit - count)))) {
+    return undefined;
+  }
+  return cloneHistory(history.slice(history.length - count));
+}
+
+function withNotifications(
+  turnContext: string | undefined,
+  notifications: readonly HistoryTurn[],
+): string | undefined {
+  const block = buildNotificationContext(notifications.map((turn) => turn.text));
+  if (!block) return turnContext;
+  return turnContext ? `${block}
+
+${turnContext}` : block;
 }
 
 function isHistoryTurn(value: unknown): value is HistoryTurn {

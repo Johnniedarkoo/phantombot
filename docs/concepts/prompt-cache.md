@@ -20,6 +20,22 @@ context/user/assistant triples. It rebases when the byte budget is reached or
 when history is reconstructed. Epoch state is disposable and is never a source
 of durable truth.
 
+## Out-of-band notifications
+
+`phantombot notify` runs in another process (a scheduled task wake, background
+work) and writes each delivered notification into the recipient's conversation
+as an assistant turn prefixed `[notification]`. Treated as ordinary history,
+that turn would look like rewritten history on the user's next message and
+force a full rebase, so every reminder would make the following chat turn cold.
+
+When the only difference from the epoch's history is notification turns
+appended at the end, the epoch keeps appending instead. The notifications go
+into that turn's context block, just before the user's message, and are kept
+with the epoch turn so later turns render the same prefix. After any later
+rebase they are ordinary history again. A notification is not a trust change:
+it is the persona's own output, and the turn's trust is still the trust of the
+message the user sends.
+
 ## Security boundaries
 
 The cache key follows semantic context, not a long-lived transport conversation

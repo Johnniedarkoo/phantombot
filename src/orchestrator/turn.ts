@@ -889,6 +889,8 @@ async function* runTurnBody(
           : baseSystemPrompt;
     }
   }
+  // The epoch may fold out-of-band notification turns into the context.
+  if (epochPlan) turnContext = epochPlan.turnContext;
 
   let finalText = "";
   let succeeded = false;
