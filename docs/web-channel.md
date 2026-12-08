@@ -2,7 +2,8 @@
 
 Status: milestone 1 built on branch `web-channel` (text, images, visible
 reasoning, tool calls, slash commands, voice path; option A for reasoning).
-Web push (§7) is milestone 2. Not deployed. Setup:
+Milestone 1 is deployed on the owner's host (loopback 7790 behind Tailscale
+Serve). Web push (§7) is milestone 2 and not built yet. Setup:
 [docs/how-to/channels.md](how-to/channels.md#web-app-phone-pwa).
 
 ## 0. Source base (found)
