@@ -79,6 +79,16 @@ describe("pickVoice", () => {
     expect(S.pickVoice(voices, "en").name).toBe("Samantha");
     expect(S.pickVoice(voices, "de")).toBeUndefined();
   });
+
+  test("finds iOS premium voices by voiceURI and prefers them over enhanced ones", () => {
+    const voices = [
+      { name: "Samantha", lang: "en-US", localService: true, default: true, voiceURI: "com.apple.voice.compact.en-US.Samantha" },
+      { name: "Ava", lang: "en-US", localService: true, voiceURI: "com.apple.voice.enhanced.en-US.Ava" },
+      { name: "Matilda", lang: "en-AU", localService: true, voiceURI: "com.apple.voice.premium.en-AU.Matilda" },
+      { name: "Zoe", lang: "en-US", localService: true, voiceURI: "com.apple.voice.premium.en-US.Zoe" },
+    ];
+    expect(S.pickVoice(voices, "en").name).toBe("Zoe");
+  });
 });
 
 function fakeSynth() {

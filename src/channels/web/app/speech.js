@@ -102,8 +102,14 @@
   function pickVoice(voices, lang) {
     const all = (voices || []).filter((v) => String(v.lang || "").toLowerCase().replace("_", "-").startsWith(lang));
     if (!all.length) return undefined;
-    const score = (v) => (/(premium|enhanced|natural|neural)/i.test(v.name) ? 4 : 0) +
-      (v.localService ? 2 : 0) + (v.default ? 1 : 0) + (lang === "nl" && /nl-nl/i.test(v.lang) ? 1 : 0);
+    // iOS names a downloaded voice plainly ("Zoe") and marks its quality only
+    // in voiceURI (com.apple.voice.premium.en-US.Zoe), so check both.
+    const quality = (v) => {
+      const id = `${v.name || ""} ${v.voiceURI || ""}`;
+      return /premium/i.test(id) ? 6 : /(enhanced|natural|neural)/i.test(id) ? 4 : 0;
+    };
+    const home = lang === "nl" ? /nl-nl/i : /en-us/i;
+    const score = (v) => quality(v) + (v.localService ? 2 : 0) + (v.default ? 1 : 0) + (home.test(v.lang) ? 1 : 0);
     return all.slice().sort((a, b) => score(b) - score(a))[0];
   }
 
