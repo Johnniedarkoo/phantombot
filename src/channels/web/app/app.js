@@ -616,6 +616,92 @@
     document.title = info.persona || "PhantomBot";
     micBtn.hidden = !info.voice || !window.MediaRecorder;
     connect();
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+      // A push arrived while the app is open: show it in the chat now.
+      navigator.serviceWorker.addEventListener("message", (e) => {
+        if (e.data?.type === "push") refreshHistory();
+      });
+    }
+    setupNotifications();
   })();
+
+  // ---------- notifications (Web Push) ----------
+  async function refreshHistory() {
+    if (current) return; // A live turn owns the log; the next reconnect catches up.
+    const messages = await fetchHistory();
+    if (messages && !current) renderHistory(messages);
+  }
+
+  const notifyBtn = $("notify");
+  const b64ToBytes = (s) => {
+    const raw = atob((s + "===".slice((s.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  };
+  function setNotifyState(on) {
+    notifyBtn.setAttribute("aria-pressed", String(on));
+    const label = on ? "Notifications are on" : "Turn on notifications";
+    notifyBtn.setAttribute("aria-label", label);
+    notifyBtn.title = label;
+  }
+  async function postJson(path, body) {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+  }
+  async function setupNotifications() {
+    if (!info.push) return;
+    notifyBtn.hidden = false;
+    const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    if (!supported) { setNotifyState(false); return; }
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      // The browser still holds a subscription the server lost: send it again.
+      if (sub && Notification.permission === "granted" && !info.pushSubscribed) {
+        await postJson("api/push/subscribe", sub.toJSON());
+      }
+      setNotifyState(!!sub && Notification.permission === "granted");
+    } catch { setNotifyState(false); }
+  }
+  notifyBtn.onclick = async () => {
+    const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    if (!supported) {
+      toast("To get notifications, open this page in Safari, tap Share, then Add to Home Screen, and open it from there.", 7000);
+      return;
+    }
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      if (existing && Notification.permission === "granted" && notifyBtn.getAttribute("aria-pressed") === "true") {
+        if (!confirm("Turn off notifications on this phone?")) return;
+        await postJson("api/push/unsubscribe", { endpoint: existing.endpoint }).catch(() => {});
+        await existing.unsubscribe();
+        setNotifyState(false);
+        toast("Notifications are off.");
+        return;
+      }
+      // iOS only shows the permission prompt in response to a tap.
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        toast("Notifications are blocked. Turn them on in Settings > Notifications.", 6000);
+        return;
+      }
+      const r = await fetch("api/push/key");
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const { publicKey } = await r.json();
+      const sub = existing ?? await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: b64ToBytes(publicKey),
+      });
+      await postJson("api/push/subscribe", sub.toJSON());
+      setNotifyState(true);
+      toast("Notifications are on.");
+    } catch (err) {
+      toast("Could not turn on notifications: " + (err.message || err), 6000);
+    }
+  };
 })();

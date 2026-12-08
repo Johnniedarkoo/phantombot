@@ -45,6 +45,8 @@ import {
   loadConfigForPersona,
   resolvePersona,
 } from "../config.ts";
+import { pushToAll, type PushFetch } from "../channels/web/push.ts";
+import { webConversationKey } from "../channels/web/session.ts";
 import { loadPhantomchatPersonaConfig } from "../channels/phantomchat/personaStore.ts";
 import {
   defaultPhantomchatOneShotSend,
@@ -92,6 +94,8 @@ export interface RunNotifyInput {
    * store is NOT closed (ownership stays with the caller).
    */
   memory?: MemoryStore;
+  /** Inject for testing: the HTTP client Web Push sends with. */
+  pushFetch?: PushFetch;
   out?: WriteSink;
   err?: WriteSink;
 }
@@ -116,6 +120,11 @@ export async function runNotify(input: RunNotifyInput = {}): Promise<number> {
         host: input.config,
       }
     : await loadConfigForPersona(input.persona);
+
+  // ── Web Push replaces every other channel when the persona opts in ────
+  if (config.web?.pushNotifications) {
+    return notifyViaWebPush(input, config, persona, out, err);
+  }
 
   // ── Resolve the configured channels for this persona ──────────────────
   // A channel is a notify target when it has an account/identity AND at least
@@ -346,6 +355,71 @@ export async function runNotify(input: RunNotifyInput = {}): Promise<number> {
   // failures (some recipients ok, some not) are NOT an error — they exit 0, same
   // "did anything land at all" semantics as before the broadcast change.
   return textSent + voiceSent + pcSent > 0 ? 0 : 1;
+}
+
+/**
+ * `[channels.web] push_notifications = true`: the notification goes to the
+ * phone app as a Web Push notification and NOWHERE else (no Telegram, no
+ * PhantomChat). Every notification is also written into each allowed login's
+ * web conversation, so it is in the chat when the notification is tapped.
+ * When nothing could be pushed the reminder is not dropped silently: it is
+ * logged at error level, written to the chat marked as undelivered, and the
+ * command exits 1.
+ */
+async function notifyViaWebPush(
+  input: RunNotifyInput,
+  config: Config,
+  persona: string,
+  out: WriteSink,
+  err: WriteSink,
+): Promise<number> {
+  const web = config.web!;
+  const text = (input.message ?? input.voice ?? "").trim();
+  if (!text) {
+    err.write("nothing to notify — the message is empty.\n");
+    return 2;
+  }
+  const report = await pushToAll(
+    personaDir(config, persona),
+    { title: persona, body: text, url: "./" },
+    {
+      ...(web.pushSubject ? { subject: web.pushSubject } : {}),
+      ...(input.pushFetch ? { fetchImpl: input.pushFetch } : {}),
+    },
+  );
+  const delivered = report.delivered > 0;
+  if (!delivered) {
+    log.error("notify: web push not delivered", { persona, reason: report.reason });
+    err.write(`notification NOT delivered to the phone: ${report.reason}\n`);
+  }
+
+  let ownedStore: MemoryStore | undefined;
+  try {
+    const store = input.memory ?? (ownedStore = await openMemoryStore(config.memoryDbPath));
+    const marker = delivered ? "[notification]" : "[notification — not delivered to the phone]";
+    for (const login of new Set(web.allowedLogins.map((l) => l.toLowerCase()))) {
+      try {
+        await store.appendTurn({
+          persona,
+          conversation: webConversationKey(login),
+          role: "assistant",
+          text: `${marker} ${text}`,
+          origin: "notification",
+        });
+      } catch (e) {
+        log.warn("notify: failed to persist web notification", { login, error: (e as Error).message });
+      }
+    }
+  } catch (e) {
+    log.warn("notify: failed to open memory for web notification", { error: (e as Error).message });
+  } finally {
+    if (ownedStore) await ownedStore.close();
+  }
+
+  out.write(
+    `notify: persona=${persona} channels=[web-push] push(delivered=${report.delivered} attempted=${report.attempted})\n`,
+  );
+  return delivered ? 0 : 1;
 }
 
 function describeAudioFailure(

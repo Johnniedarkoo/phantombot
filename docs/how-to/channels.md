@@ -88,6 +88,34 @@ it without Telegram or PhantomChat. For local testing without Serve, set
 `PHANTOMBOT_WEB_DEV_LOGIN=<an allowed login>`: a loopback request without the
 header is then treated as that login. Design notes: `docs/web-channel.md`.
 
+### Notifications on the phone (Web Push)
+
+With `push_notifications = true`, `phantombot notify` for this persona (the
+command reminders and scheduled tasks use to reach you) goes to the phone app
+as a lock-screen notification instead of Telegram and PhantomChat:
+
+```toml
+[channels.web]
+allowed_logins = ["you@github"]
+push_notifications = true
+# push_subject = "mailto:you@example.com"   # contact sent to the push service
+```
+
+Restart the daemon, open the app from the Home Screen and tap the bell in the
+header. iPhone needs iOS 16.4 or later, and the app must be opened from the
+Home Screen: Safari tabs cannot receive pushes. The notification text is
+encrypted to the phone; Apple, Google or Mozilla relay only ciphertext. The
+daemon needs outbound internet to reach them; the phone does not need
+Tailscale to receive a notification, only to open the chat.
+
+Every notification is also written into the app's chat. When no phone has
+turned notifications on, or every push fails, the notification is not
+dropped: it is logged as an error, written into the chat marked "not
+delivered to the phone", and `notify` exits 1. Expired subscriptions (HTTP
+404/410) are removed. Keys and subscriptions live in
+`<persona-dir>/web-push/` (mode 0600); deleting `vapid.json` invalidates every
+subscription, so each phone has to tap the bell again.
+
 ## agent-room (friends' agents)
 
 agent-room lets a persona chat with friends'

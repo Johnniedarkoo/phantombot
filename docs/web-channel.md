@@ -3,7 +3,8 @@
 Status: milestone 1 built on branch `web-channel` (text, images, visible
 reasoning, tool calls, slash commands, voice path; option A for reasoning).
 Milestone 1 is deployed on the owner's host (loopback 7790 behind Tailscale
-Serve). Web push (§7) is milestone 2 and not built yet. Setup:
+Serve). Web push (§7, milestone 2) is built and opt-in with
+`push_notifications = true`. Setup:
 [docs/how-to/channels.md](how-to/channels.md#web-app-phone-pwa).
 
 ## 0. Source base (found)
@@ -119,16 +120,23 @@ button is hidden and the server answers like PhantomChat ("voice unavailable").
 Also optional: browser Web Speech API dictation into the text box (no server,
 but sends audio to Google on Android).
 
-## 7. Proactive messages / web push (milestone 2)
+## 7. Proactive messages / web push (milestone 2, built)
 
-- PWA registers a service worker + Web Push subscription (VAPID keys stored in
-  the persona vault: `WEB_PUSH_VAPID_PRIVATE`; public key served to the app).
-- Web channel registers as a recipient for `phantombot notify` / task wakes,
-  stores the message in the conversation, then sends a push (title + first
-  line). Tapping opens the PWA on that message. Push payloads go through the
-  browser vendor's push service (Google FCM / Apple), encrypted end-to-end per
-  the Web Push spec; text only, no attachments.
-- Telegram stays the notify target until you switch; then both, then web only.
+- The app's bell button asks for notification permission (iOS only prompts
+  after a tap, and only in a Home Screen app), subscribes with the server's
+  VAPID public key and posts the subscription to `/api/push/subscribe`.
+- Keys and subscriptions are files under `<persona-dir>/web-push/` (0600),
+  not the vault: `phantombot notify` runs as a separate process and must read
+  them without the daemon. Encryption (RFC 8291 `aes128gcm`) and VAPID
+  (RFC 8292, ES256) use `node:crypto` only (`src/channels/web/push.ts`).
+- With `push_notifications = true`, `phantombot notify` sends Web Push only:
+  no Telegram, no PhantomChat. Each notification is also stored in every
+  allowed login's web conversation. Undelivered (no subscription, or every
+  send failed): error log, a "not delivered to the phone" row in the chat,
+  exit 1. 404/410 subscriptions are deleted.
+- The service worker always calls `showNotification` (iOS revokes a
+  subscription after silent pushes), tells an open app to reload its history,
+  and on tap focuses the app or opens it.
 
 ## 8. Testing (milestone 1)
 

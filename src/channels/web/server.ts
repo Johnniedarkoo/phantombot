@@ -9,6 +9,9 @@
  *   POST /api/voice           multipart: audio → transcript → turn
  *   POST /api/stop            abort the turn in flight
  *   GET  /api/file/<name>     an image this conversation uploaded
+ *   GET  /api/push/key        the server's Web Push public key
+ *   POST /api/push/subscribe  JSON PushSubscription → stored for this login
+ *   POST /api/push/unsubscribe JSON { endpoint } → removed
  *
  * Binds loopback only and trusts the Tailscale identity Serve attaches
  * (auth.ts). One conversation per login. See docs/web-channel.md.
@@ -32,6 +35,13 @@ import { inboxDir } from "../telegram/parse.ts";
 import { isKnownCommand, isUnknownCommand, unknownCommandReply } from "../../tui/slash.ts";
 import { EMBEDDED_APP } from "./assets.ts";
 import { authorizeWebRequest } from "./auth.ts";
+import {
+  addSubscription,
+  loadOrCreateVapidKeys,
+  parseSubscription,
+  readSubscriptions,
+  removeSubscription,
+} from "./push.ts";
 import {
   createWebSession,
   harnessTextFor,
@@ -290,6 +300,35 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     });
   }
 
+  async function readJson(req: Request): Promise<unknown> {
+    try {
+      return await req.json();
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function push(login: string, req: Request, path: string): Promise<Response> {
+    if (!input.settings.pushNotifications) return json({ error: "push notifications are off" }, 404);
+    if (path === "/api/push/key") {
+      const keys = await loadOrCreateVapidKeys(input.agentDir);
+      return json({ publicKey: keys.publicKey });
+    }
+    const body = (await readJson(req)) as { endpoint?: unknown } | undefined;
+    if (path === "/api/push/subscribe") {
+      const sub = parseSubscription(body);
+      if (typeof sub === "string") return json({ error: sub }, 400);
+      // Keys must exist before a subscription can be used to send.
+      await loadOrCreateVapidKeys(input.agentDir);
+      await addSubscription(input.agentDir, login, sub);
+      log.info("web push: subscribed", { persona: input.persona, login, host: new URL(sub.endpoint).host });
+      return json({ subscribed: true });
+    }
+    if (typeof body?.endpoint !== "string") return json({ error: "missing endpoint" }, 400);
+    const removed = await removeSubscription(input.agentDir, login, body.endpoint);
+    return json({ removed });
+  }
+
   return async function handle(req: Request, remoteAddress: string | undefined): Promise<Response> {
     const auth = authorizeWebRequest({
       remoteAddress,
@@ -308,10 +347,16 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       if (req.method === "GET" && !path.startsWith("/api/")) return await staticFile(path);
       if (req.method === "GET" && path === "/api/info") {
         const stt = await doSttSupport(input.config);
+        const pushOn = input.settings.pushNotifications === true;
+        const subscribed = pushOn
+          ? (await readSubscriptions(input.agentDir)).some((s) => s.login === auth.login.toLowerCase())
+          : false;
         return json({
           persona: input.persona,
           login: auth.login,
           voice: stt.ok,
+          push: pushOn,
+          pushSubscribed: subscribed,
           maxImages: MAX_IMAGES,
           maxImageBytes: MAX_IMAGE_BYTES,
         });
@@ -326,6 +371,12 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       }
       if (req.method === "POST" && path === "/api/message") return await message(session, req);
       if (req.method === "POST" && path === "/api/voice") return await voice(session, req);
+      if (
+        (req.method === "GET" && path === "/api/push/key") ||
+        (req.method === "POST" && (path === "/api/push/subscribe" || path === "/api/push/unsubscribe"))
+      ) {
+        return await push(auth.login, req, path);
+      }
       if (req.method === "POST" && path === "/api/stop") return json({ stopped: session.stop("stop") });
       return json({ error: "not found" }, 404);
     } catch (e) {

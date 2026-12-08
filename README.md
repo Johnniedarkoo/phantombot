@@ -215,7 +215,9 @@ For the storage model and lifecycle details, see
   ([setup](docs/how-to/channels.md#agent-room-friends-agents)).
 - **Web app** — a phone-first PWA on your tailnet behind Tailscale Serve:
   one streaming message per answer with Markdown, code highlighting,
-  collapsible thinking and tool calls, photos, and voice
+  collapsible thinking and tool calls, photos, voice, and optional
+  lock-screen notifications (Web Push) that replace Telegram for
+  `phantombot notify`
   ([setup](docs/how-to/channels.md#web-app-phone-pwa)).
 - **VS Code, Zed, and JetBrains** — the same persona through ACP, with editor
   workspace context.

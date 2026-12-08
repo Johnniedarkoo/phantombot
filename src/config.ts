@@ -1012,6 +1012,13 @@ export interface WebChannelSettings {
   allowedLogins: string[];
   /** Optional folder to serve the app from instead of the embedded copy (live tweaking). */
   appDir?: string;
+  /**
+   * `push_notifications = true`: `phantombot notify` for this persona goes to
+   * the phone as a Web Push notification INSTEAD of Telegram/PhantomChat.
+   */
+  pushNotifications?: boolean;
+  /** VAPID `sub` claim (mailto: or https: contact). Default https://phantombot.bot. */
+  pushSubject?: string;
 }
 
 export const DEFAULT_WEB_PORT = 7790;
@@ -1864,11 +1871,20 @@ export function buildWebChannelConfig(raw: unknown): WebChannelSettings | undefi
   }
   if (port < 1 || port > 65535) throw new Error(`[channels.web] invalid port ${port}`);
   const appDir = asString(raw.app_dir)?.trim();
+  if (raw.push_notifications !== undefined && typeof raw.push_notifications !== "boolean") {
+    throw new Error("[channels.web] push_notifications must be true or false");
+  }
+  const pushSubject = asString(raw.push_subject)?.trim();
+  if (pushSubject && !/^(mailto:|https:\/\/)/.test(pushSubject)) {
+    throw new Error(`[channels.web] push_subject must start with mailto: or https://, got "${pushSubject}"`);
+  }
   return {
     host: host === "localhost" ? "127.0.0.1" : host,
     port,
     allowedLogins: logins,
     ...(appDir ? { appDir } : {}),
+    ...(raw.push_notifications === true ? { pushNotifications: true } : {}),
+    ...(pushSubject ? { pushSubject } : {}),
   };
 }
 
