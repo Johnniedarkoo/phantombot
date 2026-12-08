@@ -11,6 +11,10 @@ to six images per message.
 
 ## Implementation
 
+The ordered attachment handoff and native Pi image arguments are implemented.
+The per-image delegate remains an option for a deployment that cannot accept
+the whole batch.
+
 1. Carry the current turn's uploaded images as an ordered list from the
    web session through `TurnInput` to `HarnessRequest`. Populate the list
    from files accepted by the server's upload handler. Keep the existing

@@ -56,9 +56,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function safeValue(value: unknown): unknown {
+  if (typeof value === "string") return redactImageData(value);
   if (
     value === null ||
-    typeof value === "string" ||
     typeof value === "number" ||
     typeof value === "boolean"
   ) {
@@ -68,7 +68,7 @@ function safeValue(value: unknown): unknown {
   if (isRecord(value)) {
     const result: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value).slice(0, 64)) {
-      result[key] = safeValue(item);
+      result[key] = key === "data" && value.type === "image" ? "[image data omitted]" : safeValue(item);
     }
     return result;
   }
@@ -130,6 +130,21 @@ function eventSummary(parsed: unknown): Record<string, unknown> | undefined {
     }
   }
   return Object.keys(summary).length > 0 ? summary : undefined;
+}
+
+function redactImageData(line: string, parsed?: unknown): string {
+  const withoutDataUrls = (text: string) =>
+    text.replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/gi, "[image data omitted]");
+  if (!parsed || !line.includes('"image"')) return withoutDataUrls(line);
+  let redacted = false;
+  const sanitized = JSON.stringify(parsed, (_key, value: unknown) => {
+    if (isRecord(value) && value.type === "image" && typeof value.data === "string") {
+      redacted = true;
+      return { ...value, data: "[image data omitted]" };
+    }
+    return value;
+  });
+  return withoutDataUrls(redacted ? sanitized : line);
 }
 
 function redactedArgv(argv: string[]): string[] {
@@ -290,7 +305,7 @@ class PiTraceImpl implements PiTrace {
     }
     if (this.options.captureRaw) {
       this.record("stdout", {
-        raw: line,
+        raw: redactImageData(line, parsed),
         ...(summary ? { event: summary } : {}),
       });
     }
@@ -300,7 +315,7 @@ class PiTraceImpl implements PiTrace {
     this.stderrChars += line.length;
     this.record("stderr", {
       chars: line.length,
-      ...(this.options.captureRaw ? { raw: line } : {}),
+      ...(this.options.captureRaw ? { raw: redactImageData(line) } : {}),
     });
   }
 

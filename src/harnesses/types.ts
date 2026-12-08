@@ -47,6 +47,8 @@ export interface HarnessRequest {
   epochTurns?: readonly import("./payload.ts").PromptEpochTurn[];
   /** The new user message to respond to. */
   userMessage: string;
+  /** Verified current-turn image uploads, kept separate from prompt text and history. */
+  imagePaths?: readonly string[];
   /** Prior turns of this conversation, oldest first. May be empty. */
   history: HistoryTurn[];
   /** Pin a continuation to the exact execution identity of the interrupted attempt. */
@@ -144,6 +146,7 @@ export interface HarnessRequest {
    * channel). Omitted = reasoning stays a payload-less heartbeat, as before.
    */
   streamReasoning?: boolean;
+  streamModelStatus?: boolean;
   /** External abort signal (e.g. /stop command). When fired, the harness should kill the subprocess and yield a non-recoverable "stopped" error. */
   signal?: AbortSignal;
   /**
@@ -200,7 +203,13 @@ export interface HarnessRequest {
   mcpMode?: "none";
 }
 
+export type ModelStatus =
+  | { phase: "waiting" }
+  | { phase: "prefill"; total: number; processed: number; cached: number; tokensPerSecond?: number }
+  | { phase: "thinking" | "writing" | "tool-call"; tokensPerSecond?: number };
+
 export type HarnessChunk =
+  | { type: "model-status"; status: ModelStatus }
   /** Streamed assistant text. Concatenate all `text` chunks for the final reply. */
   | { type: "text"; text: string }
   /**

@@ -263,6 +263,24 @@ phantombot/
 
 ## Channel layer (core + adapters)
 
+For native Pi backed by llama.cpp, the web channel opts into per-request
+model status. Pi passes only phase and token counts or rates over its child
+stream. The web session forwards a throttled status over SSE and restores it
+from the in-flight snapshot. The public engine drops these events.
+
+The web channel retains completed Thinking and Tools blocks in daemon memory
+for up to eight turns per login and persona, expiring after 30 minutes. The
+cache keys traces by the saved assistant row ID and only includes them in the
+authenticated web history response. Never write these trace payloads to
+SQLite, browser storage, or the transcript.
+
+Web image uploads travel as an ordered, current-turn attachment list on
+`TurnInput` and `HarnessRequest`. The native Pi harness validates each file
+with Pi's image detector before passing it as an `@file` argument. Only the
+server-supplied list grants direct attachment handling. The
+`[attached: <path>]` text remains the transcript and thumbnail reference.
+Raw Pi diagnostics strip inline image bytes.
+
 As of #168 the channel layer is split into a **channel-agnostic core** and **thin per-channel adapters**, so a second transport (Matrix, Slack, …) is a small adapter rather than a fork of the engine.
 
 - **`src/channels/core/`** is channel-blind. `engine.ts` holds the streaming turn engine + server loop (moved verbatim out of the old `telegram.ts`); `routing.ts` is the pure group-reply decision; `prompts.ts` holds the channel-layer prompt suffixes (`VOICE_REPLY_INSTRUCTION`, the capture nudge, the voice-unavailable message); `types.ts` defines the contract: `Channel` / `ChannelTransport` / `ChannelMessage`, a `ChannelCapabilities` object (`voice` / `typing` / `attachments` / `encryption`), and `encrypt`/`decrypt` hook signatures.

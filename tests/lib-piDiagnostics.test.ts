@@ -12,6 +12,30 @@ afterEach(async () => {
 });
 
 describe("Pi diagnostic traces", () => {
+  test("raw diagnostic streams omit inline image data", async () => {
+    const root = await mkdtemp(join(tmpdir(), "phantombot-pi-image-trace-test-"));
+    tempDirs.push(root);
+    const trace = (await createPiTrace({
+      rootDir: root, outerPid: 123, harnessId: "native", workingDir: root,
+      argv: [], env: {}, captureRaw: true, payloadBytes: 0, idleTimeoutMs: 1000,
+    }))!;
+    const event = {
+      type: "message_start",
+      message: { role: "user", content: [
+        { type: "text", text: "Compare this" },
+        { type: "image", mimeType: "image/png", data: "aW1hZ2UtYnl0ZXM=" },
+      ] },
+    };
+    trace.recordStdout(JSON.stringify(event), event);
+    trace.recordStderr("Image URL: data:image/jpeg;base64,bW9yZS1ieXRlcw==");
+    await trace.close({});
+    const events = await readFile(join(trace.dir, "events.jsonl"), "utf8");
+    expect(events).toContain("Compare this");
+    expect(events).toContain("[image data omitted]");
+    expect(events).not.toContain("aW1hZ2UtYnl0ZXM=");
+    expect(events).not.toContain("bW9yZS1ieXRlcw==");
+  });
+
   test("writes compact lifecycle and model-call diagnostics without raw prompt streams", async () => {
     const root = await mkdtemp(join(tmpdir(), "phantombot-pi-compact-trace-test-"));
     tempDirs.push(root);

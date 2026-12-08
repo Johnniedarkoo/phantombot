@@ -247,6 +247,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     const turnId = session.startTurn(
       { text: trimmed, images: saved.names },
       harnessTextFor(trimmed, saved.paths),
+      saved.paths,
     );
     if (!turnId) return json({ error: "busy", busy: true }, 409);
     return json({ turnId }, 202);

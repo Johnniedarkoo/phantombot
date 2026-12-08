@@ -57,7 +57,10 @@ allowed_logins = ["you@github"]    # Tailscale-User-Login values = trusted princ
 
 ## 3. API + streaming events
 
-- `GET /` PWA; `GET /api/history?before=` past turns (from the memory store).
+- `GET /` PWA; `GET /api/history?limit=80` recent turns from memory.
+  Assistant messages can include a completed `trace` with `thinking`,
+  `tools`, and `truncated`. Traces live only in daemon memory, up to eight
+  turns per login and persona for 30 minutes.
 - `POST /api/message` (multipart: `text`, optional `image` files) → `{turnId}`
   (202), a slash-command reply (200), or 409 while a turn is in flight.
 - `POST /api/voice` (multipart: `audio`) → transcript → turn.
@@ -93,12 +96,20 @@ ephemeral. Options:
   Other channels unchanged.
 - B: only show the existing `replay` samples (no harness change, but patchy).
 
+Native Pi can also expose llama.cpp progress. The embedded Pi extension asks
+for prompt progress and generation timing, then sends a throttled phase and
+numeric sample through the harness's JSON stream. The prefill counter includes
+cached tokens and the displayed processing rate only counts newly processed
+tokens. The web session forwards the status next to Stop and includes the
+latest sample in its authenticated in-flight snapshot.
+
 ## 5. Images
 
 Uploads (camera or gallery, client-side downscaled to ≤2048 px JPEG) are saved
-to the persona inbox like PhantomChat/Telegram attachments, and the turn gets
-`caption\n\n[attached: <abs path>]`. Qwen4 vision via Pi reads it the same way
-it reads Telegram photos today. Size cap 20 MB.
+to the persona inbox. The web session carries the ordered paths separately
+from the caption and transcript references. Native Pi validates every file
+and attaches them to the initial message. The web channel accepts up to six
+files per message and 20 MB per file.
 
 See the [multi-image delivery plan](web-multi-image-plan.md) for passing the
 uploaded files directly to the vision model.

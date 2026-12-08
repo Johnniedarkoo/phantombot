@@ -100,6 +100,7 @@ import {
   seedEphemeralAgentConfig,
 } from "../lib/nativeAgentDir.ts";
 import { dynamicContextExtensionDir } from "../lib/piDynamicContextProvision.ts";
+import { ENV_PI_MODEL_STATUS, parsePiModelStatus } from "../lib/piModelStatus.ts";
 import { removePiApiKey } from "../lib/piAuthStore.ts";
 import type { WriteSink } from "../lib/io.ts";
 
@@ -302,6 +303,23 @@ export class PiHarness implements Harness {
   }
 
   async *invoke(req: HarnessRequest): AsyncGenerator<HarnessChunk> {
+    const imageArgs: string[] = [];
+    if (this.config.mode === "native" && req.imagePaths?.length) {
+      const { detectSupportedImageMimeTypeFromFile } = await import("@earendil-works/pi-coding-agent");
+      for (const [index, path] of req.imagePaths.entries()) {
+        // Pi treats unrecognized @files as text, so check the same image
+        // signature Pi uses before adding the path to its arguments.
+        const type = await detectSupportedImageMimeTypeFromFile(path).catch(() => null);
+        if (!type) {
+          yield {
+            type: "error", recoverable: false,
+            error: `Image ${index + 1} could not be opened as an image. Try uploading it again as JPEG, PNG, GIF or WebP.`,
+          };
+          return;
+        }
+        imageArgs.push(`@${path}`);
+      }
+    }
     const payload = renderPayload(req);
     const totalBytes =
       Buffer.byteLength(req.systemPrompt, "utf8") +
@@ -631,10 +649,8 @@ export class PiHarness implements Harness {
         );
         argv.push("--api-key", piApiKey);
       }
-      // Payload is the LAST positional arg (pi reads it from argv, not stdin).
-      // This is always `@<tempfile>` so pi loads the payload from disk instead
-      // of the length-limited command line.
-      argv.push(payloadArg);
+      // Pi combines the prompt file and all image files into its first turn.
+      argv.push(payloadArg, ...imageArgs);
       return argv;
     };
     log.debug("pi.invoke spawning", {
@@ -661,6 +677,8 @@ export class PiHarness implements Harness {
     // withPersonaEnv returns a fresh copy with turn context and non-interactive defaults;
     // the spread guarantees we can freely assign child-specific vars without mutating parent state.
     const childEnv = { ...withPersonaEnv(spawnEnv, req.persona, req.conversation, req.turnId, req.scratchDir) };
+    if (req.streamModelStatus && this.config.mode === "native") childEnv[ENV_PI_MODEL_STATUS] = "1";
+    else delete childEnv[ENV_PI_MODEL_STATUS];
     if (
       this.config.mode === "host" &&
       this.config.maxOldSpaceMb !== undefined
@@ -918,7 +936,9 @@ export class PiHarness implements Harness {
         activity: piActivity,
         reasoningReplay:
           this.config.reasoningReplay ?? DEFAULT_REASONING_REPLAY,
-        onStdoutLine: (line, parsed) => trace?.recordStdout(line, parsed),
+        onStdoutLine: (line, parsed) => {
+          if (!isObject(parsed) || parsed.type !== "phantombot_model_status") trace?.recordStdout(line, parsed);
+        },
         onStderrLine: (line) => trace?.recordStderr(line),
         onActivity: diagnosticActivity,
         onKill: (cause) => {
@@ -975,7 +995,7 @@ export class PiHarness implements Harness {
           Math.max(req.idleTimeoutMs * 4, 1_200_000),
         ),
         })) {
-          trace?.recordChunk(chunk as unknown as Record<string, unknown>);
+          if (chunk.type !== "model-status") trace?.recordChunk(chunk as unknown as Record<string, unknown>);
           // The shared runner creates timeout errors after the process is killed;
           // attach the identity that was chosen before spawning so an
           // orchestrator continuation can pin the same provider/model.
@@ -1266,6 +1286,11 @@ export function parsePiEvent(parsed: unknown): ParseEventResult {
   if (typeof parsed !== "object" || parsed === null) return undefined;
   const obj = parsed as Record<string, unknown>;
 
+  if (obj.type === "phantombot_model_status") {
+    const status = parsePiModelStatus(obj.status);
+    return status ? { type: "model-status", status } : undefined;
+  }
+
   // tool_execution_start is a top-level event pi emits just before
   // it invokes a tool. Emit as `progress` so the channel layer
   // flushes any buffered narration into a bubble before the tool
@@ -1423,6 +1448,7 @@ export function piToolBoundary(parsed: unknown) {
 }
 
 export function piActivity(parsed: unknown, chunk: HarnessChunk): HarnessActivity {
+  if (chunk.type === "model-status") return "model";
   if (chunk.type === "text" || chunk.type === "done") return "productive";
   if (typeof parsed !== "object" || parsed === null) {
     return chunk.type === "heartbeat" ? "model" : "productive";

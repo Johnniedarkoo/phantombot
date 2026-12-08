@@ -78,7 +78,8 @@
   const ATTACHED = /^\[attached: (.+)\]$/gm;
 
   let info = { persona: "", voice: false, maxImages: 6 };
-  let current = null; // { turnId, el, text, thinking, tools[], raf }
+  let current = null; // The in-flight turn and its chat element.
+  const completedTraces = new WeakMap(); // Live details belong to the open page.
   let pending = [];   // [{ blob, url }]
   let busy = false;
 
@@ -189,6 +190,7 @@
   function setActivity(note) {
     activityEl.hidden = !note;
     activityEl.textContent = note || "";
+    activityEl.title = note || "";
   }
 
   /** Split a stored user message into caption + image file names. */
@@ -232,6 +234,14 @@
       `<div class="body"></div><div class="time"></div>`;
     el.querySelector(".body").innerHTML = md(text);
     el.querySelector(".time").textContent = fmtTime(at);
+    const thinking = el.querySelector(".thinking");
+    function followOnFirstOpen() {
+      if (!thinking.open) return;
+      const inner = thinking.querySelector(".inner");
+      inner.scrollTop = inner.scrollHeight;
+      thinking.removeEventListener("toggle", followOnFirstOpen);
+    }
+    thinking.addEventListener("toggle", followOnFirstOpen);
     return el;
   }
 
@@ -244,11 +254,68 @@
   }
 
   function renderHistory(messages) {
-    log.innerHTML = "";
-    for (const m of messages) {
-      log.appendChild(m.role === "user" ? userEl(splitUser(m.text), m.at) : assistantEl(m.text, m.at));
+    if (current) recoverCompletedTrace(messages);
+    const traces = Array.from(log.children, (el) => ({ el, trace: completedTraces.get(el) }))
+      .filter(({ trace }) => trace);
+    const logTop = log.getBoundingClientRect().top;
+    const following = nearBottom();
+    const scrollPositions = [];
+    let anchor;
+    const rows = messages.map((m) => {
+      if (m.role === "user") return userEl(splitUser(m.text), m.at);
+      // History has no stream turn ID. Match the exact reply within the
+      // server timestamps for this turn, whose messages were saved before Done.
+      const index = traces.findIndex(({ trace }) =>
+        m.text === trace.text && m.at >= trace.startedAt && m.at <= trace.endedAt);
+      if (index < 0) {
+        const el = assistantEl(m.text, m.at);
+        if (m.trace) {
+          renderTrace(el, { ...m.trace, ended: true }, false);
+          completedTraces.set(el, { text: m.text, startedAt: m.at, endedAt: m.at });
+        }
+        return el;
+      }
+      const [{ el, trace }] = traces.splice(index, 1);
+      trace.startedAt = trace.endedAt = m.at;
+      const bounds = el.getBoundingClientRect();
+      if (!following && !anchor && bounds.bottom > logTop) anchor = { el, top: bounds.top };
+      for (const inner of el.querySelectorAll("details[open] .inner")) {
+        scrollPositions.push([inner, inner.scrollTop]);
+      }
+      el.querySelector(".time").textContent = fmtTime(m.at);
+      return el;
+    });
+    log.replaceChildren(...rows);
+    for (const [inner, top] of scrollPositions) inner.scrollTop = top;
+    if (anchor) log.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top;
+    else scroll(true);
+  }
+
+  function recoverCompletedTrace(messages) {
+    const turn = current;
+    if (!turn.thinking && !turn.tools.length) return;
+    // The turn may have finished while the phone was offline. The history
+    // stores its user and assistant rows together with the same timestamp.
+    const index = messages.findIndex((m) => m.role === "assistant" && m.at >= turn.at);
+    const reply = messages[index], previous = messages[index - 1];
+    if (!reply || previous?.role !== "user" || previous.at !== reply.at || !reply.text.startsWith(turn.text)) return;
+    const user = splitUser(previous.text);
+    const images = turn.user.images ?? [];
+    if (user.text !== turn.user.text || user.images.length !== images.length ||
+        !user.images.every((image, i) => image === images[i])) return;
+
+    if (reply.trace) {
+      if (!reply.trace.thinking.startsWith(turn.thinking)) {
+        turn.el.querySelector(".thinking .inner").replaceChildren();
+      }
+      Object.assign(turn, reply.trace);
+      endTurn(reply.text, undefined, reply.at);
+      return;
     }
-    scroll(true);
+    endTurn(reply.text, undefined, reply.at);
+    for (const details of turn.el.querySelectorAll("details:not([hidden])")) {
+      details.querySelector("summary").append(" · partial");
+    }
   }
 
   // ---------- live turn ----------
@@ -256,18 +323,10 @@
     log.appendChild(userEl(user, at));
     const el = assistantEl("", 0);
     el.querySelector(".body").classList.add("cursor");
-    const thinking = el.querySelector(".thinking");
-    function followOnFirstOpen() {
-      if (!thinking.open) return;
-      const inner = thinking.querySelector(".inner");
-      inner.scrollTop = inner.scrollHeight;
-      thinking.removeEventListener("toggle", followOnFirstOpen);
-    }
-    thinking.addEventListener("toggle", followOnFirstOpen);
     log.appendChild(el);
-    current = { turnId, el, text: "", thinking: "", tools: [], raf: 0 };
+    current = { turnId, user, at, el, text: "", thinking: "", tools: [], raf: 0 };
     setBusy(true);
-    setActivity("thinking…");
+    setActivity("Working…");
     scroll(true);
   }
 
@@ -281,13 +340,20 @@
   }
 
   function renderTurn(turn) {
-    const { el, text, thinking, tools, ended } = turn;
+    const { el, text } = turn;
     const th = el.querySelector(".thinking");
     const inner = th.querySelector(".inner");
     const readingThinking = th.open && inner.scrollHeight - inner.clientHeight - inner.scrollTop > 1;
     const stick = !readingThinking && nearBottom();
     el.querySelector(".body").innerHTML = md(text);
+    renderTrace(el, turn, !readingThinking);
+    if (stick) scroll(true);
+  }
+
+  function renderTrace(el, { thinking, tools, ended, truncated }, followThinking) {
     if (thinking) {
+      const th = el.querySelector(".thinking");
+      const inner = th.querySelector(".inner");
       th.hidden = false;
       const trace = inner.firstChild;
       const added = thinking.slice(trace?.length ?? 0);
@@ -295,7 +361,7 @@
         // Keep the text node and leave scrollTop alone while the user is reading.
         if (trace) trace.appendData(added);
         else inner.append(added);
-        if (th.open && !readingThinking) inner.scrollTop = inner.scrollHeight;
+        if (th.open && followThinking) inner.scrollTop = inner.scrollHeight;
       }
     }
     const tl = el.querySelector(".tools");
@@ -305,17 +371,21 @@
       tl.querySelector("ol").innerHTML = tools.map((t) =>
         `<li class="${t.ms === undefined && !ended ? "running" : ""}">${esc(t.title)}${t.ms !== undefined ? ` <span class="ms">${(t.ms / 1000).toFixed(1)}s</span>` : ""}</li>`).join("");
     }
-    if (stick) scroll(true);
+    if (truncated) {
+      for (const details of el.querySelectorAll("details:not([hidden])")) {
+        details.querySelector("summary").append(" · partial");
+      }
+    }
   }
 
-  function endTurn(finalText, error) {
+  function endTurn(finalText, error, endedAt) {
     if (!current) { setBusy(false); return; }
     if (current.raf) cancelAnimationFrame(current.raf);
     if (typeof finalText === "string") current.text = finalText || current.text;
     current.ended = true;
     const el = current.el;
     el.querySelector(".body").classList.remove("cursor");
-    el.querySelector(".time").textContent = fmtTime(Date.now());
+    el.querySelector(".time").textContent = fmtTime(endedAt ?? Date.now());
     if (error) {
       const e = document.createElement("div");
       e.className = "error"; e.textContent = "⚠️ " + error;
@@ -323,6 +393,9 @@
     }
     // Done can arrive in the same frame as the last thinking and tool events.
     renderTurn(current);
+    if (endedAt !== undefined && (current.thinking || current.tools.length)) {
+      completedTraces.set(el, { text: current.text, startedAt: current.at, endedAt });
+    }
     current = null;
     setBusy(false);
   }
@@ -335,7 +408,7 @@
     }
     current.text = t.text; current.thinking = t.thinking;
     current.tools = t.tools.map((x) => ({ title: x.title, ms: x.ms }));
-    if (t.status) setActivity(t.status);
+    setActivity(t.status || "Working…");
     paint();
   }
 
@@ -378,24 +451,26 @@
     on("turn.start", (d) => beginTurn(d.turnId, d.user, d.at));
     on("text", (d) => {
       if (!current || d.turnId !== current.turnId) return;
-      current.text += d.text; setActivity("writing…"); paint();
+      current.text += d.text; paint();
     });
     on("thinking", (d) => {
       if (!current || d.turnId !== current.turnId) return;
-      current.thinking += d.text; setActivity("thinking…"); paint();
+      current.thinking += d.text; paint();
     });
     on("tool", (d) => {
       if (!current || d.turnId !== current.turnId) return;
-      current.tools[d.index] = { title: d.title }; setActivity(d.title); paint();
+      current.tools[d.index] = { title: d.title }; paint();
     });
     on("tool.done", (d) => {
       if (!current || d.turnId !== current.turnId) return;
       if (current.tools[d.index]) current.tools[d.index].ms = d.ms; paint();
     });
-    on("status", (d) => setActivity(d.note));
+    on("status", (d) => {
+      if (current?.turnId === d.turnId) setActivity(d.note);
+    });
     on("done", (d) => {
       if (!current || d.turnId !== current.turnId) return;
-      endTurn(d.text);
+      endTurn(d.text, undefined, d.at);
     });
     on("error", (d) => {
       if (!current || d.turnId !== current.turnId) return;

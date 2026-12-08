@@ -135,6 +135,8 @@ export interface TurnInput {
   conversation: string;
   /** The new user message. */
   userMessage: string;
+  /** Current turn's verified image uploads, in upload order. */
+  imagePaths?: readonly string[];
   /** Path to the persona directory (BOOT.md / SOUL.md / IDENTITY.md etc. live here). */
   agentDir: string;
   /**
@@ -265,6 +267,7 @@ export interface TurnInput {
    * leaves reasoning as liveness heartbeats.
    */
   streamReasoning?: boolean;
+  streamModelStatus?: boolean;
   /** External abort signal from channel layer (e.g. /stop command). Propagated to harnesses. */
   signal?: AbortSignal;
   /**
@@ -998,6 +1001,7 @@ async function* runTurnBody(
           systemPrompt,
           ...(turnContext ? { turnContext } : {}),
           userMessage: passUserMessage,
+          ...(input.trusted === true && input.imagePaths?.length ? { imagePaths: input.imagePaths } : {}),
           history: [...(epochPlan?.baseHistory ?? history)],
           ...((epochPlan?.epochTurns.length ?? 0) > 0 || nudgePairs.length > 0
             ? { epochTurns: [...(epochPlan?.epochTurns ?? []), ...nudgePairs] }
@@ -1023,6 +1027,7 @@ async function* runTurnBody(
           mcpMode: input.mcpMode,
           toolsMode: input.toolsMode,
           ...(input.streamReasoning ? { streamReasoning: true } : {}),
+          ...(input.streamModelStatus ? { streamModelStatus: true } : {}),
           signal: input.signal,
         },
         {

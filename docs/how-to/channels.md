@@ -54,10 +54,13 @@ message is dropped before any of this applies.
 ## Web app (phone PWA)
 
 A small installable web app for talking to a persona from your phone. Each
-answer streams into ONE message with real Markdown, highlighted code, and
-collapsible "Thinking" and "Tools" sections. You can attach photos (they go to
-the persona the same way Telegram attachments do) and record voice when an STT
-provider is configured.
+answer streams into one message with Markdown, highlighted code, and
+collapsible Thinking and Tools sections. Up to eight completed traces can
+survive an app reload for 30 minutes while the daemon is running.
+With native Pi and llama.cpp, look beside Stop for live prompt progress,
+cached tokens, and generation speed when the server reports them.
+Vision-capable native models receive all photos from a message together.
+You can record voice when an STT provider is configured.
 
 The backend listens on loopback only. Tailscale Serve is the front door and
 the identity: Serve adds `Tailscale-User-Login` to every request, and only the

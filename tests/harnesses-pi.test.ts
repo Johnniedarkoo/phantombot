@@ -526,6 +526,39 @@ afterEach(() => {
 
 const mkHarness = () => new PiHarness({ bin: FAKE_PI, mode: "native", command: [FAKE_PI] });
 
+test("native Pi gets every verified image as a separate positional file", async () => {
+  const command = [process.execPath, "-e", `
+    const args = Bun.argv.slice(2).filter((arg) => arg.startsWith("@"));
+    console.log(JSON.stringify({ type: "message_update",
+      assistantMessageEvent: { type: "text_delta", delta: JSON.stringify(args) } }));
+    console.log(JSON.stringify({ type: "turn_end" }));
+  `, "--"];
+  const pi = new PiHarness({ bin: process.execPath, mode: "native", command });
+  const images = ["logo.png", "logo-alt.png", "terminal-screenshot.png"].map((name) =>
+    resolve(__dirname, "../www/assets/img", name));
+  const tmpBaseDir = await mkdtemp(join(tmpdir(), "phantombot-pi-images-"));
+  const previousTraceDir = process.env.PHANTOMBOT_PI_TRACE_DIR;
+  process.env.PHANTOMBOT_PI_TRACE_DIR = tmpBaseDir;
+  try {
+    const chunks = await collect(pi.invoke(newRequest({ tmpBaseDir, imagePaths: images })));
+    const reply = chunks.find((chunk) => chunk.type === "text");
+    expect(reply?.type).toBe("text");
+    const args = JSON.parse(reply?.type === "text" ? reply.text : "[]");
+    expect(args[0]).toEndWith("payload.md");
+    expect(args.slice(1)).toEqual(images.map((path) => `@${path}`));
+    const rejected = await collect(pi.invoke(newRequest({
+      tmpBaseDir, imagePaths: [images[0]!, resolve(__dirname, "../package.json")],
+    })));
+    expect(rejected).toEqual([expect.objectContaining({
+      type: "error", recoverable: false, error: expect.stringContaining("Image 2 could not be opened"),
+    })]);
+  } finally {
+    if (previousTraceDir === undefined) delete process.env.PHANTOMBOT_PI_TRACE_DIR;
+    else process.env.PHANTOMBOT_PI_TRACE_DIR = previousTraceDir;
+    await rm(tmpBaseDir, { recursive: true, force: true });
+  }
+});
+
 describe("PiHarness.invoke (subprocess)", () => {
   test("normal exit: text chunks (thinking ignored) + done with finalText", async () => {
     process.env.FAKE_PI_MODE = "normal";

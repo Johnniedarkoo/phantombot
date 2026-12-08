@@ -12,14 +12,14 @@
  *   - raw reasoning is requested (`streamReasoning`) and forwarded as
  *     ephemeral `thinking` events. It is never persisted, logged or folded
  *     into the reply — the same rules as `replay` chunks;
- *   - an in-flight snapshot is kept so a phone that slept mid-turn reconnects
- *     to the turn as it stands rather than to a blank screen.
+ *   - an in-flight snapshot and a bounded cache of completed traces let
+ *     the same login recover live details after an app reload.
  */
 
 import { homedir } from "node:os";
 
 import type { Config } from "../../config.ts";
-import type { Harness, HarnessChunk } from "../../harnesses/types.ts";
+import type { Harness, HarnessChunk, ModelStatus } from "../../harnesses/types.ts";
 import { log } from "../../lib/logger.ts";
 import type { MemoryStore } from "../../memory/store.ts";
 import { makeDurableFactPuller, makeFactExtractor } from "../../orchestrator/durableFacts.ts";
@@ -76,7 +76,34 @@ export interface WebHistoryMessage {
   role: "user" | "assistant";
   text: string;
   at: number;
+  trace?: WebCompletedTrace;
 }
+
+const tokenCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const tokenRate = new Intl.NumberFormat("en", { maximumFractionDigits: 0 });
+
+function modelStatusNote(status: ModelStatus): string {
+  if (status.phase === "waiting") return "Waiting for llama.cpp…";
+  const speed = status.tokensPerSecond ? ` · ${tokenRate.format(status.tokensPerSecond)} tok/s` : "";
+  if (status.phase === "prefill") {
+    const cached = status.cached ? ` (${tokenCount.format(status.cached).toLowerCase()} cached)` : "";
+    return `Prefilling ${tokenCount.format(status.processed).toLowerCase()}/${tokenCount.format(status.total).toLowerCase()}${cached}${speed}`;
+  }
+  const label = { thinking: "Thinking", writing: "Writing", "tool-call": "Preparing tool call" }[status.phase];
+  return label + speed;
+}
+
+interface WebCompletedTrace {
+  thinking: string;
+  tools: WebToolCall[];
+  truncated: boolean;
+}
+
+const COMPLETED_TRACE_TTL_MS = 30 * 60_000;
+const COMPLETED_TRACE_LIMIT = 8;
+const COMPLETED_THINKING_LIMIT = 64_000;
+const COMPLETED_TOOL_LIMIT = 40;
+const COMPLETED_TOOL_TITLE_LIMIT = 512;
 
 export interface WebSessionInput {
   config: Config;
@@ -101,7 +128,7 @@ export interface WebSession {
   history(limit: number): Promise<WebHistoryMessage[]>;
   subscribe(listener: (event: WebEvent) => void): () => void;
   /** Start a turn. Returns undefined when one is already running. */
-  startTurn(user: WebUserMessage, harnessText: string): string | undefined;
+  startTurn(user: WebUserMessage, harnessText: string, imagePaths?: readonly string[]): string | undefined;
   /** Promise of the turn in flight (tests). */
   idle(): Promise<void>;
   /** A slash command, or null when the text is not one. */
@@ -135,6 +162,11 @@ export function createWebSession(input: WebSessionInput): WebSession {
   const now = input.now ?? Date.now;
   const conversation = webConversationKey(input.login);
   const listeners = new Set<(event: WebEvent) => void>();
+  const completedTraces = new Map<number, {
+    trace: WebCompletedTrace;
+    expiresAt: number;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
   const startedAt = now();
   let current: WebTurnSnapshot | undefined;
   let activeTurn: ActiveTurnHandle | undefined;
@@ -151,11 +183,60 @@ export function createWebSession(input: WebSessionInput): WebSession {
     }
   };
 
-  async function run(turnId: string, harnessText: string): Promise<void> {
+  function forgetTrace(rowId: number) {
+    const entry = completedTraces.get(rowId);
+    if (entry) clearTimeout(entry.timer);
+    completedTraces.delete(rowId);
+  }
+
+  async function rememberTrace(snap: WebTurnSnapshot, userText: string, reply: string, at: number) {
+    if (!snap.thinking && !snap.tools.length) return;
+    // The orchestrator commits a user/assistant pair before completion. Bind
+    // the trace to the saved reply's ID, so repeated replies never share it.
+    const [user, assistant] = await input.memory.recentTurnsForConversationDisplay(
+      input.persona, conversation, 2,
+    );
+    if (user?.role !== "user" || user.text !== userText ||
+        assistant?.role !== "assistant" || assistant.text !== reply) return;
+    const savedAt = assistant.createdAt.getTime();
+    if (savedAt !== user.createdAt.getTime() || savedAt < snap.at || savedAt > at) return;
+
+    // Copy trimmed strings so a retained substring cannot hold the full
+    // in-flight trace's backing allocation.
+    const thinking = snap.thinking.length > COMPLETED_THINKING_LIMIT
+      ? Buffer.from(snap.thinking.slice(-COMPLETED_THINKING_LIMIT)).toString()
+      : snap.thinking;
+    const tools = snap.tools.slice(-COMPLETED_TOOL_LIMIT).map((tool) => ({
+      ...tool,
+      title: tool.title.length > COMPLETED_TOOL_TITLE_LIMIT
+        ? Buffer.from(tool.title.slice(0, COMPLETED_TOOL_TITLE_LIMIT)).toString()
+        : tool.title,
+    }));
+    const trace = {
+      thinking, tools,
+      truncated: thinking.length < snap.thinking.length || tools.length < snap.tools.length ||
+        snap.tools.some(({ title }) => title.length > COMPLETED_TOOL_TITLE_LIMIT),
+    };
+    forgetTrace(assistant.id);
+    if (completedTraces.size === COMPLETED_TRACE_LIMIT) {
+      forgetTrace(completedTraces.keys().next().value!);
+    }
+    const timer = setTimeout(() => forgetTrace(assistant.id), COMPLETED_TRACE_TTL_MS);
+    timer.unref();
+    completedTraces.set(assistant.id, { trace, expiresAt: at + COMPLETED_TRACE_TTL_MS, timer });
+  }
+
+  async function run(turnId: string, harnessText: string, imagePaths?: readonly string[]): Promise<void> {
     const controller = activeTurn!.controller;
     let final = "";
     let completed = false;
     const snap = current!;
+    let hasModelStatus = false;
+    const setStatus = (note: string) => {
+      if (snap.status === note) return;
+      snap.status = note;
+      emit({ type: "status", turnId, note });
+    };
     /** Placeholder rows (`tool: <name>`) awaiting their execution row. */
     const provisional: { name: string; index: number }[] = [];
     /** The executing tool call, closed by the next tool or the end of the turn. */
@@ -172,6 +253,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
       persona: input.persona,
       conversation,
       userMessage: harnessText,
+      ...(imagePaths?.length ? { imagePaths } : {}),
       agentDir: input.agentDir,
       workingDir: homedir(),
       harnesses: input.harnesses,
@@ -194,6 +276,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
       replyAudience: "private",
       toolNarration: true,
       streamReasoning: true,
+      streamModelStatus: true,
       signal: controller.signal,
     };
     if (!input.runTurnImpl) {
@@ -215,17 +298,26 @@ export function createWebSession(input: WebSessionInput): WebSession {
       for await (const chunk of turns(turnInput)) {
         switch (chunk.type) {
           case "text":
+            if (!hasModelStatus) setStatus("Writing…");
             final += chunk.text;
             snap.text += chunk.text;
             emit({ type: "text", turnId, text: chunk.text });
             break;
           case "reasoning":
+            if (!hasModelStatus) setStatus("Thinking…");
             snap.thinking += chunk.text;
             emit({ type: "thinking", turnId, text: chunk.text });
+            break;
+          case "model-status":
+            if (chunk.status.phase === "waiting" || chunk.status.phase === "prefill") closeOpenTool();
+            hasModelStatus = true;
+            setStatus(modelStatusNote(chunk.status));
             break;
           case "progress": {
             if (activeTurn) activeTurn.lastProgressNote = chunk.note;
             const title = chunk.tool?.title ?? chunk.note;
+            hasModelStatus = false;
+            setStatus(title);
             const name = provisionalToolName(title);
             if (name) {
               // Pi reports a call twice: `tool: <name>` when the model emits
@@ -255,8 +347,8 @@ export function createWebSession(input: WebSessionInput): WebSession {
             break;
           }
           case "replay":
-            snap.status = chunk.note;
-            emit({ type: "status", turnId, note: chunk.note });
+            hasModelStatus = false;
+            setStatus(chunk.note);
             break;
           case "heartbeat":
             break;
@@ -291,7 +383,15 @@ export function createWebSession(input: WebSessionInput): WebSession {
       });
     }
     if (completed || controller.signal.aborted || !errored) {
-      emit({ type: "done", turnId, text: final, at: now() });
+      const at = now();
+      if (completed) {
+        try {
+          await rememberTrace(snap, harnessText, final, at);
+        } catch {
+          log.debug("web: could not retain completed trace");
+        }
+      }
+      emit({ type: "done", turnId, text: final, at });
     }
   }
 
@@ -311,12 +411,18 @@ export function createWebSession(input: WebSessionInput): WebSession {
         conversation,
         limit,
       );
+      const time = now();
+      for (const [id, entry] of completedTraces) {
+        if (time >= entry.expiresAt) forgetTrace(id);
+      }
       return rows.map((r) => {
         const at = r.createdAt?.getTime?.() ?? NaN;
+        const trace = r.role === "assistant" ? completedTraces.get(r.id)?.trace : undefined;
         return {
           role: r.role === "user" ? ("user" as const) : ("assistant" as const),
           text: r.text,
           at: Number.isFinite(at) ? at : 0,
+          ...(trace ? { trace } : {}),
         };
       });
     },
@@ -324,14 +430,14 @@ export function createWebSession(input: WebSessionInput): WebSession {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    startTurn(user, harnessText) {
+    startTurn(user, harnessText, imagePaths) {
       if (activeTurn) return undefined;
       const turnId = `${now().toString(36)}-${(++seq).toString(36)}`;
       const at = now();
       activeTurn = { controller: new AbortController(), startTime: at };
       current = { turnId, at, user, text: "", thinking: "", tools: [] };
       emit({ type: "turn.start", turnId, at, user });
-      running = run(turnId, harnessText)
+      running = run(turnId, harnessText, imagePaths)
         .catch((e) => {
           log.error("web: turn crashed", { error: (e as Error).message });
           emit({ type: "error", turnId, message: (e as Error).message });

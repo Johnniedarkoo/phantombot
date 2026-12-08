@@ -823,6 +823,7 @@ export async function* runHarnessProcess(
     } else {
       c = res;
     }
+    if (c.type === "model-status" && !spec.req.streamModelStatus) return;
     if (c.type === "error") sawErrorChunk = true;
     if (parsedIsToolExecution(parsed)) sawToolExecution = true;
     if (c.type === "error" && c.terminal) {

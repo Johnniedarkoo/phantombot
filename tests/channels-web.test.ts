@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { buildWebChannelConfig, type Config, type WebChannelSettings } from "../src/config.ts";
 import { authorizeWebRequest, isLoopbackAddress } from "../src/channels/web/auth.ts";
 import { createWebHandler, runWebServer } from "../src/channels/web/server.ts";
-import { harnessTextFor, webConversationKey } from "../src/channels/web/session.ts";
+import { createWebSession, harnessTextFor, webConversationKey, type WebHistoryMessage } from "../src/channels/web/session.ts";
 import { EMBEDDED_APP } from "../src/channels/web/assets.ts";
 import type { HarnessChunk } from "../src/harnesses/types.ts";
 import { openMemoryStore, type MemoryStore } from "../src/memory/store.ts";
@@ -271,7 +271,7 @@ describe("web handler", () => {
     const post = await h(req("/api/message", { method: "POST", body: fd }), LOOP);
     expect(post.status).toBe(202);
     const events = await reading;
-    const names = events.map((e) => e.name);
+    const names = events.map((e) => e.name).filter((name) => name !== "status");
     expect(names[0]).toBe("snapshot");
     expect(names).toEqual(["snapshot", "turn.start", "thinking", "text", "tool", "text", "tool.done", "done"]);
     expect(events.find((e) => e.name === "thinking")!.data.text).toBe("let me think");
@@ -284,7 +284,109 @@ describe("web handler", () => {
       trusted: true,
       replyAudience: "private",
       streamReasoning: true,
+      streamModelStatus: true,
     });
+  });
+
+  test("model status reaches the stream and survives reconnect during prefill", async () => {
+    const resume = Promise.withResolvers<void>();
+    const h = handlerWith(async function* () {
+      yield { type: "model-status", status: { phase: "prefill", total: 8000, processed: 3200, cached: 2000, tokensPerSecond: 1000 } };
+      await resume.promise;
+      yield { type: "model-status", status: { phase: "thinking", tokensPerSecond: 42 } };
+      yield { type: "reasoning", text: "Some analysis" };
+      yield { type: "progress", note: "read fixture" };
+      yield { type: "model-status", status: { phase: "waiting" } };
+      yield { type: "model-status", status: { phase: "writing", tokensPerSecond: 45 } };
+      yield { type: "text", text: "Reply" };
+      yield { type: "done", finalText: "Reply" };
+    });
+    const first = readEvents(await h(req("/api/events"), LOOP), (name) => name === "status");
+    const form = new FormData();
+    form.set("text", "Hello");
+    expect((await h(req("/api/message", { method: "POST", body: form }), LOOP)).status).toBe(202);
+    const note = "Prefilling 3.2k/8k (2k cached) · 1,000 tok/s";
+    try {
+      expect((await first).at(-1)?.data.note).toBe(note);
+      const reconnect = await h(req("/api/events"), LOOP);
+      resume.resolve();
+      const events = await readEvents(reconnect, (name) => name === "done");
+      expect(events[0]?.data.turn.status).toBe(note);
+      expect(events.filter((event) => event.name === "status").map((event) => event.data.note)).toEqual([
+        "Thinking · 42 tok/s", "read fixture", "Waiting for llama.cpp…", "Writing · 45 tok/s",
+      ]);
+    } finally {
+      resume.resolve();
+    }
+  });
+
+  test("history returns a completed trace only for its authenticated session", async () => {
+    const h = handlerWith(async function* (input) {
+      yield { type: "reasoning", text: "Live trace" };
+      yield { type: "progress", note: "read", tool: { title: "read: fixture", kind: "read", locations: [] } };
+      const { persona, conversation, userMessage } = input;
+      await memory.appendTurnPair(
+        { persona, conversation, role: "user", text: userMessage },
+        { persona, conversation, role: "assistant", text: "Reply" },
+      );
+      yield { type: "done", finalText: "Reply" };
+    }, { settings: { ...settings, allowedLogins: ["Owner@github", "Other@github"] } });
+    const stream = await h(req("/api/events"), LOOP);
+    const reading = readEvents(stream, (name) => name === "done");
+    const form = new FormData();
+    form.set("text", "Hello");
+    expect((await h(req("/api/message", { method: "POST", body: form }), LOOP)).status).toBe(202);
+    await reading;
+
+    const response = await h(req("/api/history"), LOOP);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const { messages } = await response.json() as { messages: WebHistoryMessage[] };
+    expect(messages).toMatchObject([
+      { role: "user", text: "Hello" },
+      { role: "assistant", text: "Reply", trace: {
+        thinking: "Live trace", tools: [{ title: "read: fixture" }], truncated: false,
+      } },
+    ]);
+    expect(messages[0]?.trace).toBeUndefined();
+    expect(await (await h(req("/api/history", { headers: {
+      "tailscale-user-login": "other@github",
+    } }), LOOP)).json()).toEqual({ messages: [] });
+
+    // A fresh handler sees the same stored replies without the live details.
+    const fresh = handlerWith(scripted([]).run);
+    const historyAfterRestart = await (await fresh(req("/api/history"), LOOP)).json() as
+      { messages: WebHistoryMessage[] };
+    expect(historyAfterRestart.messages[1]).toEqual({
+      role: "assistant", text: "Reply", at: messages[1]!.at,
+    });
+  });
+
+  test("the completed trace cache bounds payloads, turn count, and age", async () => {
+    let future: number | undefined;
+    const session = createWebSession({
+      config: config(), persona: "tester", agentDir: workdir, login: "owner@github",
+      harnesses: [], memory, inboxDir: workdir, now: () => future ?? Date.now(),
+      async *runTurnImpl({ persona, conversation, userMessage }) {
+        yield { type: "reasoning", text: "x".repeat(65_000) };
+        await memory.appendTurnPair(
+          { persona, conversation, role: "user", text: userMessage },
+          { persona, conversation, role: "assistant", text: "Same reply" },
+        );
+        yield { type: "done", finalText: "Same reply" };
+      },
+    });
+    for (let i = 0; i < 9; i++) {
+      const text = `Question ${i}`;
+      expect(session.startTurn({ text, images: [] }, text)).toBeDefined();
+      await session.idle();
+    }
+    const replies = (await session.history(20)).filter(({ role }) => role === "assistant");
+    expect(replies[0]?.trace).toBeUndefined();
+    expect(replies.filter(({ trace }) => trace)).toHaveLength(8);
+    expect(replies.at(-1)?.trace?.thinking).toHaveLength(64_000);
+    expect(replies.at(-1)?.trace?.truncated).toBe(true);
+    future = Date.now() + 31 * 60_000;
+    expect((await session.history(20)).every(({ trace }) => !trace)).toBe(true);
   });
 
   test("Pi's placeholder tool rows are replaced by their execution rows", async () => {
@@ -313,23 +415,29 @@ describe("web handler", () => {
     expect(done).toEqual([0, 1]);
   });
 
-  test("images are saved to the inbox and referenced by absolute path", async () => {
+  test("images are saved, referenced in history, and passed to the turn in upload order", async () => {
     const s = scripted([{ type: "done", finalText: "nice cat" }]);
     const h = handlerWith(s.run);
     const fd = new FormData();
     fd.set("text", "what is this?");
     fd.append("image", new Blob([new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3])], { type: "image/jpeg" }), "cat.jpg");
+    fd.append("image", new Blob([new Uint8Array([0xff, 0xd8, 0xff, 4, 5, 6])], { type: "image/jpeg" }), "dog.jpg");
     const post = await h(req("/api/message", { method: "POST", body: fd }), LOOP);
     expect(post.status).toBe(202);
     await new Promise((r) => setTimeout(r, 50));
-    const msg = s.calls[0]!.userMessage;
-    expect(msg).toMatch(/^what is this\?\n\n\[attached: .+[\\/][0-9a-f]{16}\.jpg\]$/);
-    const path = /\[attached: (.+)\]/.exec(msg)![1]!;
-    expect(existsSync(path)).toBe(true);
-    const name = path.split(/[\\/]/).pop()!;
-    const file = await h(req(`/api/file/${name}`), LOOP);
-    expect(file.status).toBe(200);
-    expect(file.headers.get("content-type")).toBe("image/jpeg");
+    const [call] = s.calls;
+    expect(call?.imagePaths).toHaveLength(2);
+    const paths = call!.imagePaths!;
+    expect(call?.userMessage).toBe(harnessTextFor("what is this?", [...paths]));
+    for (const [i, path] of paths.entries()) {
+      expect(path).toMatch(/[\\/][0-9a-f]{16}\.jpg$/);
+      expect(existsSync(path)).toBe(true);
+      const name = path.split(/[\\/]/).pop()!;
+      const file = await h(req(`/api/file/${name}`), LOOP);
+      expect(file.status).toBe(200);
+      expect(file.headers.get("content-type")).toBe("image/jpeg");
+      expect(new Uint8Array(await file.arrayBuffer())[3]).toBe(i === 0 ? 1 : 4);
+    }
   });
 
   test("unsupported upload type is rejected and nothing is written", async () => {

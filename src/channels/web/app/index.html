@@ -25,7 +25,6 @@
         <button type="button" id="retro" aria-label="8-bit theme" aria-pressed="false" title="8-bit theme">8-bit</button>
       </div>
     </div>
-    <div id="activity" class="activity" hidden></div>
   </header>
 
   <main id="log" aria-live="polite"></main>
@@ -33,6 +32,7 @@
   <form id="composer" autocomplete="off">
     <ul id="command-menu" role="listbox" aria-label="Slash commands" hidden></ul>
     <div id="previews" class="previews" hidden></div>
+    <div id="activity" class="activity" hidden></div>
     <div class="row">
       <button type="button" id="attach" class="icon" aria-label="Add photo" title="Add photo">
         <svg viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -42,7 +42,7 @@
       <button type="button" id="mic" class="icon" aria-label="Record voice" title="Record voice" hidden>
         <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
       </button>
-      <button type="button" id="stop" class="icon stop" aria-label="Stop" title="Stop" hidden>
+      <button type="button" id="stop" class="icon stop" aria-label="Stop" aria-describedby="activity" title="Stop" hidden>
         <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
       </button>
       <button type="submit" id="send" class="icon send" aria-label="Send" title="Send">
