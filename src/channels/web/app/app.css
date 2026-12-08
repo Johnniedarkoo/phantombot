@@ -73,6 +73,8 @@ header {
 .appearance button[aria-pressed="true"] { border-color: var(--accent); background: var(--panel-2); }
 .appearance .bell svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; vertical-align: middle; }
 .appearance .bell[aria-pressed="true"] svg { fill: currentColor; }
+.appearance #speak svg .wave { fill: none; opacity: .35; }
+.appearance #speak[aria-pressed="true"] svg .wave { opacity: 1; }
 .appearance button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .activity {
   color: var(--muted); font: 11px/1.5 var(--mono); text-align: right;

@@ -1,0 +1,148 @@
+import { describe, expect, test } from "bun:test";
+
+// The browser script attaches itself to globalThis.PBSpeech.
+// @ts-ignore -- plain browser script with no type declarations.
+await import("../src/channels/web/app/speech.js");
+const S = (globalThis as any).PBSpeech;
+
+describe("speakableText", () => {
+  test("drops code blocks, tables, links targets, urls and emoji", () => {
+    const md = [
+      "## Plan",
+      "Run **this** first 👍:",
+      "```bash",
+      "rm -rf build",
+      "```",
+      "| a | b |",
+      "|---|---|",
+      "| 1 | 2 |",
+      "- See [the docs](https://x.example/y) or https://z.example.",
+      "> quoted `ls` and `a-very-long-inline-code-snippet-here`",
+    ].join("\n");
+    const out = S.speakableText(md);
+    expect(out).not.toContain("rm -rf");
+    expect(out).not.toContain("|");
+    expect(out).not.toContain("http");
+    expect(out).not.toContain("👍");
+    expect(out).not.toContain("**");
+    expect(out).not.toContain("#");
+    expect(out).toContain("Plan");
+    expect(out).toContain("Run this first");
+    expect(out).toContain("See the docs or");
+    expect(out).toContain("quoted ls and");
+    expect(out).not.toContain("a-very-long-inline");
+  });
+});
+
+describe("nextChunk", () => {
+  test("waits for a sentence end while streaming", () => {
+    expect(S.nextChunk("Hello there", 0, false)).toEqual({ text: "", to: 0 });
+    const c = S.nextChunk("Hello there. How are", 0, false);
+    expect(c.text).toBe("Hello there.");
+    const d = S.nextChunk("Hello there. How are you? Fine", c.to, false);
+    expect(d.text).toBe("How are you?");
+    expect(S.nextChunk("Hello there. How are you? Fine", d.to, true).text).toBe("Fine");
+  });
+
+  test("does not speak into an open code block, and skips it once closed", () => {
+    const open = "Try this.\n```js\nconsole.log(1). x\n";
+    const a = S.nextChunk(open, 0, false);
+    expect(a.text).toBe("Try this.");
+    expect(S.nextChunk(open, a.to, false).text).toBe("");
+    const closed = open + "```\nThen reload. And";
+    const b = S.nextChunk(closed, a.to, false);
+    expect(b.text).toBe("Then reload.");
+    expect(b.text).not.toContain("console");
+  });
+
+  test("decimals are not sentence ends", () => {
+    expect(S.nextChunk("It costs 3.50 euro", 0, false).text).toBe("");
+  });
+});
+
+describe("detectLang", () => {
+  test("Dutch and English", () => {
+    expect(S.detectLang("Ik herinner je morgen om negen uur aan de tandarts.")).toBe("nl");
+    expect(S.detectLang("I will remind you tomorrow at nine about the dentist.")).toBe("en");
+    expect(S.detectLang("OK")).toBeUndefined();
+  });
+});
+
+describe("pickVoice", () => {
+  test("prefers enhanced local voices of the language", () => {
+    const voices = [
+      { name: "Samantha", lang: "en-US", localService: true, default: true },
+      { name: "Xander", lang: "nl-NL", localService: true },
+      { name: "Ellen (Enhanced)", lang: "nl-BE", localService: true },
+    ];
+    expect(S.pickVoice(voices, "nl").name).toBe("Ellen (Enhanced)");
+    expect(S.pickVoice(voices, "en").name).toBe("Samantha");
+    expect(S.pickVoice(voices, "de")).toBeUndefined();
+  });
+});
+
+function fakeSynth() {
+  const spoken: any[] = [];
+  let cancels = 0;
+  const synth = {
+    speak: (u: any) => spoken.push(u),
+    cancel: () => { cancels++; },
+    getVoices: () => [{ name: "Xander", lang: "nl-NL", localService: true }],
+  };
+  class Utterance { text: string; lang = ""; voice: any; volume = 1; onend: any; onerror: any;
+    constructor(t: string) { this.text = t; } }
+  const timers: any[] = [];
+  return {
+    spoken, synth, Utterance, cancels: () => cancels,
+    setTimer: (fn: any) => { timers.push(fn); return timers.length; },
+    clearTimer: () => {},
+  };
+}
+
+describe("createSpeaker", () => {
+  test("speaks one sentence at a time, in the reply's language", () => {
+    const f = fakeSynth();
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "Kun je me morgen herinneren?");
+    sp.update("t1", "Ja, ik herinner je morgen om negen uur. Dan bel je de tandarts over de afspraak. En");
+    expect(f.spoken.length).toBe(1);
+    expect(f.spoken[0].lang).toBe("nl-NL");
+    expect(f.spoken[0].voice.name).toBe("Xander");
+    expect(f.spoken[0].text).toBe("Ja, ik herinner je morgen om negen uur.");
+    f.spoken[0].onend();
+    expect(f.spoken[1].text).toBe("Dan bel je de tandarts over de afspraak.");
+    sp.update("t1", "Ja, ik herinner je morgen om negen uur. Dan bel je de tandarts over de afspraak. En verder niets", true);
+    f.spoken[1].onend();
+    expect(f.spoken[2].text).toBe("En verder niets");
+  });
+
+  test("stop silences the rest of the reply", () => {
+    const f = fakeSynth();
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "hi");
+    sp.update("t1", "This is the first sentence of the answer. And here is the second one. ");
+    expect(f.spoken.length).toBe(1);
+    sp.stop();
+    expect(f.cancels()).toBe(2); // begin() also clears any previous reply
+    f.spoken[0].onend();
+    sp.update("t1", "This is the first sentence of the answer. And here is the second one. Third.", true);
+    expect(f.spoken.length).toBe(1);
+  });
+
+  test("a reply resumed after a reload skips what was already shown", () => {
+    const f = fakeSynth();
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    const shown = "The first part of this answer was already on the screen. ";
+    sp.begin("t1", "question", shown);
+    sp.update("t1", shown + "Now the new part arrives in English.", true);
+    expect(f.spoken.map((u: any) => u.text)).toEqual(["Now the new part arrives in English."]);
+  });
+
+  test("updates for another turn are ignored", () => {
+    const f = fakeSynth();
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t2", "x");
+    sp.update("t1", "Old reply text that should never be read out loud here.", true);
+    expect(f.spoken.length).toBe(0);
+  });
+});

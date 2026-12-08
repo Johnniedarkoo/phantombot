@@ -229,7 +229,7 @@ describe("web handler", () => {
     expect(r.status).toBe(200);
     expect(r.headers.get("content-type")).toContain("text/html");
     expect(await r.text()).toContain("app.js");
-    for (const name of ["app.js", "app.css", "vendor.js", "sw.js", "manifest.webmanifest", "icon.svg", "hljs.css"]) {
+    for (const name of ["app.js", "speech.js", "app.css", "vendor.js", "sw.js", "manifest.webmanifest", "icon.svg", "hljs.css"]) {
       expect(typeof EMBEDDED_APP[name]).toBe("string");
       expect(EMBEDDED_APP[name]!.length).toBeGreaterThan(0);
     }

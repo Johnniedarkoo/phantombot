@@ -1,0 +1,189 @@
+/* Read replies aloud with the browser's own speechSynthesis. No server, no
+ * download: the voices are the device's. Plain JS so it loads as a script in
+ * the page and can be imported by the tests; everything here is pure except
+ * createSpeaker, which takes the synth as a parameter.
+ *
+ * Only the reply TEXT stream is fed in. Thinking and tool traces arrive as
+ * separate events and never reach this module; code blocks, tables, links and
+ * emoji are stripped from the text before it is spoken. */
+(function (root) {
+  "use strict";
+
+  const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+  /** [start, end) ranges of fenced code blocks; an unclosed one runs to the end. */
+  function fenceRanges(raw) {
+    const ranges = [];
+    let open = null, pos = 0;
+    for (const line of raw.split("\n")) {
+      const m = FENCE.exec(line);
+      if (m) {
+        if (!open) open = { start: pos, mark: m[1][0], len: m[1].length };
+        else if (m[1][0] === open.mark && m[1].length >= open.len && !line.trim().slice(m[1].length)) {
+          ranges.push({ start: open.start, end: pos + line.length, closed: true });
+          open = null;
+        }
+      }
+      pos += line.length + 1;
+    }
+    if (open) ranges.push({ start: open.start, end: raw.length, closed: false });
+    return ranges;
+  }
+
+  /** Markdown -> what a voice should say. */
+  function speakableText(md) {
+    let s = String(md || "");
+    s = s.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n {0,3}\1[^\n]*|$)/gm, " ");
+    s = s.replace(/<[^>\n]+>/g, " ");
+    s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
+    s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    s = s.replace(/https?:\/\/\S+/g, " ");
+    s = s.replace(/`([^`\n]*)`/g, (_, code) => (code.length <= 24 ? code : " "));
+    s = s.split("\n").filter((line) => !/^\s*\|/.test(line) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(line))
+      .map((line) => line
+        .replace(/^\s{0,3}#{1,6}\s+/, "")
+        .replace(/^\s*>+\s?/, "")
+        .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""))
+      .join("\n");
+    s = s.replace(/(\*\*|__|~~)/g, "").replace(/(^|[\s(])[*_](?=\S)|(?<=\S)[*_](?=[\s).,!?:;]|$)/gm, "$1");
+    s = s.replace(/\p{Extended_Pictographic}️?/gu, " ");
+    s = s.replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{2,}/g, "\n");
+    return s.trim();
+  }
+
+  /** Split speakable text into utterances: one sentence or one line each. */
+  function sentences(text) {
+    return text.split(/\n+|(?<=[.!?…])\s+/).map((x) => x.trim()).filter((x) => /[\p{L}\p{N}]/u.test(x));
+  }
+
+  /**
+   * The next stable piece of a streaming reply: from `from` up to the last
+   * sentence end that no later token can change, never inside a code block.
+   * With `final` everything left is taken. Returns { text, to }.
+   */
+  function nextChunk(raw, from, final) {
+    raw = String(raw || "");
+    if (from >= raw.length) return { text: "", to: from };
+    const ranges = fenceRanges(raw);
+    const inFence = (i) => ranges.some((r) => i > r.start && i <= r.end);
+    let to = from;
+    if (final) to = raw.length;
+    else {
+      const open = ranges.find((r) => !r.closed);
+      const limit = open ? open.start : raw.length;
+      const re = /[.!?…:;](?=\s)|\n/g;
+      re.lastIndex = from;
+      for (let m; (m = re.exec(raw)) && m.index < limit;) {
+        const end = m.index + m[0].length;
+        if (!inFence(end)) to = end;
+      }
+      // A fence closed after `from`: take the block so the pointer moves past it.
+      for (const r of ranges) if (r.closed && r.end >= to && r.start >= from && r.end < limit) to = Math.max(to, r.end);
+    }
+    if (to <= from) return { text: "", to: from };
+    return { text: speakableText(raw.slice(from, to)), to };
+  }
+
+  const NL = new Set("de het een en is niet ik je jij dat die van voor met op te zijn wat er maar ook nog al wel om naar dit kan hoe bij uit mijn jouw wij we ze zij hebt heb heeft wordt worden graag morgen vandaag goed dank alvast hier daar waar wanneer omdat dus".split(" "));
+  const EN = new Set("the a an and is not i you that of for with on to be what there but also it this can how at my your we they has have was were will would today tomorrow good thanks here where when because so are do does".split(" "));
+
+  /** "nl" or "en" by function words, or undefined when it cannot tell. */
+  function detectLang(text) {
+    let nl = 0, en = 0;
+    for (const w of String(text || "").toLowerCase().match(/\p{L}+/gu) || []) {
+      if (NL.has(w)) nl++;
+      if (EN.has(w)) en++;
+    }
+    if (nl + en < 2 || nl === en) return undefined;
+    return nl > en ? "nl" : "en";
+  }
+
+  /** The best voice for a language from getVoices(). */
+  function pickVoice(voices, lang) {
+    const all = (voices || []).filter((v) => String(v.lang || "").toLowerCase().replace("_", "-").startsWith(lang));
+    if (!all.length) return undefined;
+    const score = (v) => (/(premium|enhanced|natural|neural)/i.test(v.name) ? 4 : 0) +
+      (v.localService ? 2 : 0) + (v.default ? 1 : 0) + (lang === "nl" && /nl-nl/i.test(v.lang) ? 1 : 0);
+    return all.slice().sort((a, b) => score(b) - score(a))[0];
+  }
+
+  /**
+   * The read-aloud queue. One utterance in flight at a time: iOS drops
+   * utterances queued in the synth itself and Chrome cuts long ones off, so
+   * the queue is ours and each piece is one sentence.
+   */
+  function createSpeaker({ synth, Utterance, fallbackLang = "en", setTimer = setTimeout, clearTimer = clearTimeout }) {
+    let turnId = null, raw = "", spoken = 0, lang, hint = "", queue = [], speaking = null, silenced = false;
+    let watchdog;
+
+    function voiceFor(l) { return pickVoice(synth.getVoices ? synth.getVoices() : [], l); }
+
+    function pump() {
+      if (speaking || !queue.length || !lang) return;
+      const text = queue.shift();
+      const u = new Utterance(text);
+      u.lang = lang === "nl" ? "nl-NL" : "en-US";
+      const voice = voiceFor(lang);
+      if (voice) u.voice = voice;
+      const done = () => {
+        if (speaking !== u) return;
+        clearTimer(watchdog);
+        speaking = null;
+        pump();
+      };
+      u.onend = done; u.onerror = done;
+      speaking = u;
+      // iOS sometimes never fires onend; do not let that stall the reply.
+      watchdog = setTimer(done, 4000 + text.length * 150);
+      synth.speak(u);
+    }
+
+    function decide(force) {
+      if (lang) return;
+      const sample = speakableText(raw.slice(0, spoken));
+      if (sample.length < 60 && !force) return;
+      lang = detectLang(sample) || detectLang(hint) || fallbackLang;
+    }
+
+    return {
+      /** Must run inside a user gesture once, or iOS stays silent. */
+      unlock() {
+        try {
+          const u = new Utterance(" ");
+          u.volume = 0;
+          synth.speak(u);
+        } catch { /* nothing to unlock */ }
+      },
+      /** A new reply started; `userText` helps pick the language early. */
+      begin(id, userText, alreadyShown = "") {
+        this.stop();
+        turnId = id; hint = userText || ""; raw = alreadyShown; spoken = alreadyShown.length;
+        silenced = false; lang = undefined;
+      },
+      /** The reply text so far (or the final text with `final`). */
+      update(id, text, final = false) {
+        if (id !== turnId || silenced) return;
+        text = String(text || "");
+        if (!text.startsWith(raw.slice(0, spoken))) { spoken = Math.min(spoken, text.length); }
+        raw = text;
+        const { text: piece, to } = nextChunk(raw, spoken, final);
+        spoken = to;
+        queue.push(...sentences(piece));
+        decide(final);
+        pump();
+      },
+      /** Stop talking and stay quiet for the rest of this reply. */
+      stop() {
+        silenced = true;
+        queue = [];
+        clearTimer(watchdog);
+        speaking = null;
+        try { synth.cancel(); } catch { /* ignore */ }
+      },
+      get speaking() { return !!speaking; },
+      get lang() { return lang; },
+    };
+  }
+
+  root.PBSpeech = { speakableText, sentences, nextChunk, detectLang, pickVoice, createSpeaker, fenceRanges };
+})(typeof window !== "undefined" ? window : globalThis);

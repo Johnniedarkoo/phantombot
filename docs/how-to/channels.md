@@ -66,6 +66,14 @@ minutes), and the transcript appears in the message box to check and edit
 before you send it. The audio is transcribed in memory and not stored. A local
 Whisper server works; see [Configure voice](voice.md#local-transcription-no-api-key).
 
+The speaker button in the header reads replies aloud with the phone's own
+voices (the browser's speech synthesis; nothing is sent anywhere). It is off by
+default and remembered per device. Replies are read sentence by sentence while
+they stream, in Dutch or English to match the reply; code blocks, tables,
+links, thinking and tool calls are skipped. Stop, the mic, or typing in the
+message box stops it. On iPhone it needs one tap after each launch before it
+can speak, and the ring/silent switch can mute it.
+
 The backend listens on loopback only. Tailscale Serve is the front door and
 the identity: Serve adds `Tailscale-User-Login` to every request, and only the
 logins you list are let in. An allowed login is the owner (trusted, slash

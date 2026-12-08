@@ -21,6 +21,9 @@
         <button type="button" id="notify" class="bell" aria-label="Turn on notifications" aria-pressed="false" title="Turn on notifications" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/></svg>
         </button>
+        <button type="button" id="speak" class="bell" aria-label="Read replies aloud" aria-pressed="false" title="Read replies aloud" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>
+        </button>
         <button type="button" id="compact" aria-label="Compact chat text" aria-pressed="false" title="Compact chat text">Aa</button>
         <button type="button" id="retro" aria-label="8-bit theme" aria-pressed="false" title="8-bit theme">8-bit</button>
       </div>
@@ -57,6 +60,7 @@
   <div id="toast" class="toast" hidden></div>
 
   <script src="vendor.js"></script>
+  <script src="speech.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

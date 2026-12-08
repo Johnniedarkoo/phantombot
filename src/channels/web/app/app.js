@@ -176,6 +176,47 @@
   }
   bindAppearance("compact", "data-compact");
   bindAppearance("retro", "data-retro");
+
+  // ---------- read aloud (speechSynthesis, off by default) ----------
+  const speech = (() => {
+    const btn = $("speak");
+    const synth = window.speechSynthesis;
+    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {} };
+    if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
+    const speaker = PBSpeech.createSpeaker({
+      synth, Utterance: SpeechSynthesisUtterance,
+      fallbackLang: /^nl/i.test(navigator.language) ? "nl" : "en",
+    });
+    let on = false, unlocked = false;
+    try { on = localStorage.getItem("speak") === "true"; } catch { /* storage unavailable */ }
+    const show = () => {
+      btn.setAttribute("aria-pressed", String(on));
+      const label = on ? "Reading replies aloud" : "Read replies aloud";
+      btn.setAttribute("aria-label", label); btn.title = label;
+    };
+    const unlock = () => { if (on && !unlocked) { speaker.unlock(); unlocked = true; } };
+    btn.hidden = false; show();
+    btn.addEventListener("click", () => {
+      on = !on;
+      try { localStorage.setItem("speak", String(on)); } catch { /* storage unavailable */ }
+      if (on) { unlocked = false; unlock(); } else speaker.stop();
+      show();
+    });
+    // iOS needs a gesture after every launch before speech can play.
+    for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, unlock, { capture: true });
+    // Voices load late on some browsers; asking early starts the load.
+    synth.getVoices?.();
+    // iOS keeps talking into a backgrounded PWA or stops at random: be explicit.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) { speaker.stop(); unlocked = false; }
+    });
+    return {
+      begin: (id, userText, shown) => { if (on) speaker.begin(id, userText, shown); else speaker.stop(); },
+      update: (id, text, final) => { if (on) speaker.update(id, text, final); },
+      stop: () => speaker.stop(),
+      unlockIfOn: () => { if (on) { speaker.unlock(); unlocked = true; } },
+    };
+  })();
   const fmtTime = (at) => at ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   function toast(msg, ms = 3500) {
     toastEl.textContent = msg; toastEl.hidden = false;
@@ -325,6 +366,7 @@
     el.querySelector(".body").classList.add("cursor");
     log.appendChild(el);
     current = { turnId, user, at, el, text: "", thinking: "", tools: [], raf: 0 };
+    speech.begin(turnId, user?.text);
     setBusy(true);
     setActivity("Working…");
     scroll(true);
@@ -383,6 +425,8 @@
     if (current.raf) cancelAnimationFrame(current.raf);
     if (typeof finalText === "string") current.text = finalText || current.text;
     current.ended = true;
+    if (error) speech.stop();
+    else speech.update(current.turnId, current.text, true);
     const el = current.el;
     el.querySelector(".body").classList.remove("cursor");
     el.querySelector(".time").textContent = fmtTime(endedAt ?? Date.now());
@@ -405,6 +449,7 @@
     if (current?.turnId !== t.turnId) {
       if (current) endTurn();
       beginTurn(t.turnId, t.user, t.at);
+      speech.begin(t.turnId, t.user?.text, t.text);
     }
     current.text = t.text; current.thinking = t.thinking;
     current.tools = t.tools.map((x) => ({ title: x.title, ms: x.ms }));
@@ -452,6 +497,7 @@
     on("text", (d) => {
       if (!current || d.turnId !== current.turnId) return;
       current.text += d.text; paint();
+      speech.update(current.turnId, current.text);
     });
     on("thinking", (d) => {
       if (!current || d.turnId !== current.turnId) return;
@@ -549,7 +595,8 @@
     const border = textEl.offsetHeight - textEl.clientHeight;
     textEl.style.height = Math.min(textEl.scrollHeight + border, innerHeight * 0.4) + "px";
   }
-  textEl.addEventListener("input", () => { autosize(); showCommandMenu(); });
+  // Typing or dictating means the user is talking: stop reading aloud.
+  textEl.addEventListener("input", () => { speech.stop(); autosize(); showCommandMenu(); });
   textEl.addEventListener("focus", showCommandMenu);
   textEl.addEventListener("blur", closeCommandMenu);
   textEl.addEventListener("keydown", (e) => {
@@ -634,6 +681,7 @@
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    speech.unlockIfOn(); // A send is a gesture: iOS lets the reply speak.
     const text = textEl.value.trim();
     if (!text && pending.length === 0) return;
     const fd = new FormData();
@@ -650,7 +698,7 @@
     } else sent.forEach((p) => URL.revokeObjectURL(p.url));
   });
 
-  stopBtn.onclick = () => post("api/stop");
+  stopBtn.onclick = () => { speech.stop(); post("api/stop"); };
 
   // ---------- voice ----------
   // Record → transcribe on the server → the text lands in the message box
@@ -675,6 +723,7 @@
   };
   micBtn.onclick = async () => {
     if (rec) { rec.stop(); return; }
+    speech.stop();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       // iOS Safari records audio/mp4 (AAC); others webm or ogg Opus.

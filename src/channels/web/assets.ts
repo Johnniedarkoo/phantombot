@@ -11,6 +11,8 @@ import icon from "./app/icon.svg" with { type: "text" };
 // @ts-ignore -- text import of a browser script; bun inlines it as a string.
 import appJs from "./app/app.js" with { type: "text" };
 // @ts-ignore -- text import of a browser script; bun inlines it as a string.
+import speechJs from "./app/speech.js" with { type: "text" };
+// @ts-ignore -- text import of a browser script; bun inlines it as a string.
 import swJs from "./app/sw.js" with { type: "text" };
 // @ts-ignore -- text import of a browser script; bun inlines it as a string.
 import vendorJs from "./app/vendor.js" with { type: "text" };
@@ -23,6 +25,7 @@ export const EMBEDDED_APP: Record<string, string> = {
   "manifest.webmanifest": manifest,
   "icon.svg": icon,
   "app.js": appJs as string,
+  "speech.js": speechJs as string,
   "sw.js": swJs as string,
   "vendor.js": vendorJs as string,
 };

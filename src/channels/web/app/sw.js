@@ -1,8 +1,8 @@
 /* App-shell service worker: lets the PWA launch from the home screen while
  * offline or on a flaky link. Network first for the shell, never touches the
  * API. Bump VERSION to force clients onto a new shell. */
-const VERSION = "pb-web-2";
-const SHELL = ["./", "app.js", "app.css", "vendor.js", "hljs.css", "icon.svg", "manifest.webmanifest"];
+const VERSION = "pb-web-3";
+const SHELL = ["./", "app.js", "speech.js", "app.css", "vendor.js", "hljs.css", "icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -131,6 +131,15 @@ button is hidden and the server answers like PhantomChat ("voice unavailable").
 Also optional: browser Web Speech API dictation into the text box (no server,
 but sends audio to Google on Android).
 
+Read-aloud (built): a header toggle, off by default, speaks replies with
+`speechSynthesis` (`app/speech.js`). It feeds only the reply `text` stream,
+never thinking or tools; waits for a sentence end and never speaks into an open
+code fence; picks `nl-NL` or `en-US` per reply from function words (falling
+back to the user's message, then the browser language); and keeps its own
+one-utterance queue because iOS drops synth-queued utterances and Chrome cuts
+long ones. iOS needs a gesture per launch, so the toggle, any tap and every
+send call `speak()` once silently; backgrounding the app stops speech.
+
 ## 7. Proactive messages / web push (milestone 2, built)
 
 - The app's bell button asks for notification permission (iOS only prompts
