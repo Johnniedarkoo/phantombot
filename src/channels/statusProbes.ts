@@ -201,6 +201,9 @@ async function probeVoice(
     v.provider === "elevenlabs"
       ? v.elevenlabs?.voiceId ?? "?"
       : v.openaiCompatible?.voice ?? "?";
+  if (v.provider === "openai-compatible" && v.openaiCompatible?.keyEnv === "") {
+    return `${v.provider} ${v.openaiCompatible.baseUrl} — local, no key`;
+  }
   const envVar = v.provider === "openai-compatible"
     ? v.openaiCompatible?.keyEnv ?? ENV_KEY_FOR_PROVIDER[v.provider]
     : ENV_KEY_FOR_PROVIDER[v.provider];

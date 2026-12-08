@@ -667,3 +667,35 @@ describe("voiceApiKey — the key follows the persona, not the environment", () 
     }
   });
 });
+
+describe("local keyless STT endpoint (key_env = \"\", tts_model = \"\")", () => {
+  const local = (): Config => {
+    const c = makeConfig("openai-compatible");
+    c.voice = {
+      provider: "openai-compatible",
+      openaiCompatible: { baseUrl: "http://127.0.0.1:8086/v1", keyEnv: "", sttModel: "whisper-1", ttsModel: "", voice: "nova", speed: 1 },
+    } as Config["voice"];
+    return c;
+  };
+
+  test("STT is supported with no vault key; TTS is reported off", async () => {
+    expect(await sttSupport(local())).toEqual({ ok: true });
+    expect(await ttsSupport(local())).toEqual({ ok: false, reason: "provider_no_tts", provider: "openai-compatible" });
+    const r = await synthesize(local(), "hi");
+    expect(r.ok).toBe(false);
+  });
+
+  test("transcribe sends no Authorization header", async () => {
+    let headers: Headers | undefined;
+    let url = "";
+    const fetchImpl = (async (u: string, init: RequestInit) => {
+      url = u;
+      headers = new Headers(init.headers);
+      return new Response(JSON.stringify({ text: "hallo" }), { headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+    const r = await transcribe(local(), Buffer.alloc(100), "audio/mp4", fetchImpl);
+    expect(r).toEqual({ ok: true, text: "hallo" });
+    expect(url).toBe("http://127.0.0.1:8086/v1/audio/transcriptions");
+    expect(headers!.has("authorization")).toBe(false);
+  });
+});

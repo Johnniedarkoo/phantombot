@@ -60,7 +60,11 @@ survive an app reload for 30 minutes while the daemon is running.
 With native Pi and llama.cpp, look beside Stop for live prompt progress,
 cached tokens, and generation speed when the server reports them.
 Vision-capable native models receive all photos from a message together.
-You can record voice when an STT provider is configured.
+You can record voice notes when an STT provider is configured: tap the mic,
+tap it again to finish (or the cross to discard; recordings stop at five
+minutes), and the transcript appears in the message box to check and edit
+before you send it. The audio is transcribed in memory and not stored. A local
+Whisper server works; see [Configure voice](voice.md#local-transcription-no-api-key).
 
 The backend listens on loopback only. Tailscale Serve is the front door and
 the identity: Serve adds `Tailscale-User-Login` to every request, and only the

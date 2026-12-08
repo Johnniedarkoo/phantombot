@@ -53,6 +53,7 @@ export type AudioSupport =
   | { ok: true }
   | { ok: false; reason: "provider_none"; provider: VoiceProvider }
   | { ok: false; reason: "provider_no_stt"; provider: VoiceProvider }
+  | { ok: false; reason: "provider_no_tts"; provider: VoiceProvider }
   | { ok: false; reason: "provider_removed"; provider: VoiceProvider }
   | { ok: false; reason: "key_missing"; provider: VoiceProvider; envVar: string };
 
@@ -71,6 +72,18 @@ export type AudioSupport =
  * follows whichever listener is asking. Returns undefined for providers that
  * need no key (`none`) and for the retired Azure value.
  */
+/**
+ * `[voice.openai_compatible] key_env = ""`: a local endpoint (whisper.cpp's
+ * whisper-server, say) that takes no credential. Requests go out with no
+ * Authorization header and support does not require a vault key.
+ */
+export function voiceKeyless(config: Config): boolean {
+  return (
+    config.voice.provider === "openai-compatible" &&
+    config.voice.openaiCompatible?.keyEnv === ""
+  );
+}
+
 export async function voiceApiKey(config: Config): Promise<string | undefined> {
   const provider = config.voice.provider;
   if (provider === "elevenlabs") {
@@ -78,6 +91,7 @@ export async function voiceApiKey(config: Config): Promise<string | undefined> {
   }
   if (provider === "openai-compatible") {
     const keyEnv = config.voice.openaiCompatible?.keyEnv;
+    if (keyEnv === "") return "";
     return keyEnv ? await getPersonaSecret(config, keyEnv) : undefined;
   }
   return undefined;
@@ -97,6 +111,7 @@ export async function sttSupport(config: Config): Promise<AudioSupport> {
   if (provider === "azure_edge") {
     return { ok: false, reason: "provider_removed", provider };
   }
+  if (voiceKeyless(config)) return { ok: true };
   const envVar = provider === "openai-compatible"
     ? config.voice.openaiCompatible?.keyEnv ?? ENV_KEY_FOR_PROVIDER[provider]
     : ENV_KEY_FOR_PROVIDER[provider];
@@ -108,12 +123,17 @@ export async function sttSupport(config: Config): Promise<AudioSupport> {
 /** Diagnose whether the configured provider can synthesize TTS. Async: see sttSupport. */
 export async function ttsSupport(config: Config): Promise<AudioSupport> {
   const provider = config.voice.provider;
+  // `tts_model = ""`: a speech-to-text-only endpoint (local whisper).
+  if (provider === "openai-compatible" && config.voice.openaiCompatible?.ttsModel === "") {
+    return { ok: false, reason: "provider_no_tts", provider };
+  }
   if (provider === "none") {
     return { ok: false, reason: "provider_none", provider };
   }
   if (provider === "azure_edge") {
     return { ok: false, reason: "provider_removed", provider };
   }
+  if (voiceKeyless(config)) return { ok: true };
   const envVar = provider === "openai-compatible"
     ? config.voice.openaiCompatible?.keyEnv ?? ENV_KEY_FOR_PROVIDER[provider]
     : ENV_KEY_FOR_PROVIDER[provider];
@@ -144,8 +164,11 @@ export async function synthesize(
     return elevenlabsTts(key, text, config.voice.elevenlabs!, fetchImpl);
   }
   if (p === "openai-compatible") {
-    if (!key) return { ok: false, error: "no OpenAI-compatible API key in the persona vault" };
-    return openaiCompatibleTts(key, text, config.voice.openaiCompatible!, fetchImpl);
+    if (config.voice.openaiCompatible?.ttsModel === "") {
+      return { ok: false, error: "speech output is off for this endpoint (tts_model is empty)" };
+    }
+    if (!key && !voiceKeyless(config)) return { ok: false, error: "no OpenAI-compatible API key in the persona vault" };
+    return openaiCompatibleTts(key ?? "", text, config.voice.openaiCompatible!, fetchImpl);
   }
   if (p === "azure_edge") {
     return {
@@ -171,9 +194,9 @@ export async function transcribe(
     return elevenlabsScribe(key, audio, mime, fetchImpl);
   }
   if (p === "openai-compatible") {
-    if (!key) return { ok: false, error: "no OpenAI-compatible API key in the persona vault" };
+    if (!key && !voiceKeyless(config)) return { ok: false, error: "no OpenAI-compatible API key in the persona vault" };
     return openaiCompatibleTranscribe(
-      key,
+      key ?? "",
       audio,
       mime,
       config.voice.openaiCompatible!,
@@ -262,7 +285,7 @@ async function openaiCompatibleTts(
       fetchImpl(url, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${apiKey}`,
+          ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
           "content-type": "application/json",
         },
         body: JSON.stringify({
@@ -437,7 +460,7 @@ async function openaiCompatibleTranscribe(
       `${normalizeOpenAICompatibleBaseUrl(cfg.baseUrl)}/audio/transcriptions`,
       {
         method: "POST",
-        headers: { authorization: `Bearer ${apiKey}` },
+        headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
         body: form,
         signal: timeoutSignal(AUDIO_FETCH_TIMEOUT_MS),
       },

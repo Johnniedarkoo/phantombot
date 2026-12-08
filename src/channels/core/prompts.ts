@@ -175,6 +175,9 @@ export function voiceUnavailableMessage(
   if (s.reason === "provider_no_stt") {
     return `current provider '${s.provider}' has no STT — switch via \`phantombot voice\``;
   }
+  if (s.reason === "provider_no_tts") {
+    return `current provider '${s.provider}' has no speech output (tts_model is empty)`;
+  }
   if (s.reason === "provider_removed") {
     return "Azure Edge TTS was removed — run `phantombot voice` and choose ElevenLabs or OpenAI Compatible";
   }

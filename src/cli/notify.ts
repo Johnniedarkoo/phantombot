@@ -431,6 +431,7 @@ function describeAudioFailure(
     // the same provider, but TS still wants the branch covered.
     return `${s.provider} has no STT (shouldn't happen on tts path)`;
   }
+  if (s.reason === "provider_no_tts") return `${s.provider} has speech output turned off (tts_model is empty)`;
   if (s.reason === "provider_removed") {
     return "Azure Edge TTS was removed; run `phantombot voice` to migrate";
   }

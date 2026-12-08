@@ -24,7 +24,7 @@ export async function findOpenAICompatibleCredential(
   const normalized = normalizeOpenAICompatibleBaseUrl(baseUrl);
   const names = [...openAICompatibleCredentialCandidates(normalized)];
   const voice = config.voice?.openaiCompatible;
-  if (voice && normalizeOpenAICompatibleBaseUrl(voice.baseUrl) === normalized) {
+  if (voice?.keyEnv && normalizeOpenAICompatibleBaseUrl(voice.baseUrl) === normalized) {
     names.unshift(voice.keyEnv);
   }
   const embedding = config.embeddings?.openaiCompatible;

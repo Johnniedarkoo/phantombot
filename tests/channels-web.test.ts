@@ -527,6 +527,28 @@ describe("web handler", () => {
     expect(s.calls[0]!.userMessage).toBe("remind me at five");
   });
 
+  test("transcribe-only voice returns the text and starts no turn, even while busy", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const s = scripted([{ type: "done", finalText: "ok" }], { gate });
+    const h = handlerWith(s.run, {
+      sttSupportImpl: async () => ({ ok: true }),
+      transcribeImpl: async () => ({ ok: true, text: " herinner me om vijf uur " }),
+    });
+    const busy = new FormData();
+    busy.set("text", "long job");
+    expect((await h(req("/api/message", { method: "POST", body: busy }), LOOP)).status).toBe(202);
+    const fd = new FormData();
+    fd.set("mode", "transcribe");
+    fd.set("audio", new Blob([new Uint8Array(2000)], { type: "audio/mp4" }), "voice.m4a");
+    const r = await h(req("/api/voice", { method: "POST", body: fd }), LOOP);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ transcript: "herinner me om vijf uur" });
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(s.calls.map((c) => c.userMessage)).toEqual(["long job"]);
+  });
+
   test("a reconnecting client gets the in-flight turn as a snapshot", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

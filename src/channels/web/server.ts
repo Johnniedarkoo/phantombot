@@ -7,6 +7,7 @@
  *   GET  /api/events          SSE: `snapshot` first, then live WebEvents
  *   POST /api/message         multipart: text + image files → turn / command
  *   POST /api/voice           multipart: audio → transcript → turn
+ *                             (`mode=transcribe`: transcript only, no turn)
  *   POST /api/stop            abort the turn in flight
  *   GET  /api/file/<name>     an image this conversation uploaded
  *   GET  /api/push/key        the server's Web Push public key
@@ -256,13 +257,16 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
   async function voice(session: WebSession, req: Request): Promise<Response> {
     const stt = await doSttSupport(input.config);
     if (!stt.ok) return json({ error: voiceUnavailableMessage(stt) }, 503);
-    if (session.busy) return json({ error: "busy", busy: true }, 409);
     let form: Awaited<ReturnType<Request["formData"]>>;
     try {
       form = await req.formData();
     } catch {
       return json({ error: "expected multipart form data" }, 400);
     }
+    // Transcribe-only puts the text in the composer for editing; it starts
+    // no turn, so it may run while one is in flight.
+    const transcribeOnly = form.get("mode") === "transcribe";
+    if (!transcribeOnly && session.busy) return json({ error: "busy", busy: true }, 409);
     const audio = form.get("audio");
     if (!audio || typeof audio === "string") return json({ error: "no audio" }, 400);
     if (audio.size > MAX_AUDIO_BYTES) return json({ error: "recording too large" }, 413);
@@ -284,6 +288,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       return json({ error: "I couldn't make out that recording — please try again or type it." }, 422);
     }
     const transcript = result.text.trim();
+    if (transcribeOnly) return json({ transcript });
     const turnId = session.startTurn({ text: transcript, images: [], voice: true }, transcript);
     if (!turnId) return json({ error: "busy", busy: true }, 409);
     return json({ turnId, transcript }, 202);

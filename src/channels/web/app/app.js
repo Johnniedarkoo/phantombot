@@ -653,30 +653,77 @@
   stopBtn.onclick = () => post("api/stop");
 
   // ---------- voice ----------
-  let rec = null, chunks = [];
+  // Record → transcribe on the server → the text lands in the message box
+  // so it can be checked and edited before sending. The audio is never kept.
+  const MAX_RECORDING_MS = 5 * 60 * 1000;
+  const micCancelBtn = $("mic-cancel");
+  let rec = null, chunks = [], recStart = 0, recTimer = null, recCancelled = false;
+  const fmtDuration = (ms) => {
+    const s = Math.floor(ms / 1000);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  };
+  function endRecordingUi() {
+    clearInterval(recTimer); recTimer = null;
+    micBtn.classList.remove("recording");
+    micBtn.setAttribute("aria-label", "Record voice"); micBtn.title = "Record voice";
+    micCancelBtn.hidden = true;
+  }
+  micCancelBtn.onclick = () => {
+    if (!rec) return;
+    recCancelled = true;
+    rec.stop();
+  };
   micBtn.onclick = async () => {
     if (rec) { rec.stop(); return; }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const type = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
+      // iOS Safari records audio/mp4 (AAC); others webm or ogg Opus.
+      const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/ogg;codecs=opus"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
       rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-      chunks = [];
+      chunks = []; recCancelled = false; recStart = Date.now();
       rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
       rec.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
-        micBtn.classList.remove("recording");
+        endRecordingUi();
         const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-        rec = null;
-        if (blob.size < 1000) return;
+        rec = null; chunks = [];
+        if (recCancelled) { setActivity(""); toast("Recording discarded."); return; }
+        if (blob.size < 1000) { setActivity(""); return; }
         const fd = new FormData();
+        fd.set("mode", "transcribe");
         fd.set("audio", blob, "voice." + (blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm"));
         setActivity("transcribing…");
-        const r = await post("api/voice", fd);
-        if (!r.ok) setActivity("");
+        try {
+          const r = await fetch("api/voice", { method: "POST", body: fd });
+          const body = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+          const before = textEl.value.trim();
+          textEl.value = before ? `${before} ${body.transcript}` : body.transcript;
+          autosize();
+          textEl.focus();
+          textEl.setSelectionRange(textEl.value.length, textEl.value.length);
+        } catch (err) {
+          toast(err.message || String(err), 6000);
+        } finally {
+          if (activityEl.textContent === "transcribing…") setActivity("");
+        }
       };
-      rec.start();
+      rec.start(1000);
       micBtn.classList.add("recording");
+      micBtn.setAttribute("aria-label", "Stop recording"); micBtn.title = "Stop recording";
+      micCancelBtn.hidden = false;
+      const tick = () => {
+        const ms = Date.now() - recStart;
+        setActivity(`recording ${fmtDuration(ms)} · tap the mic to finish`);
+        if (ms >= MAX_RECORDING_MS && rec?.state === "recording") {
+          toast("Recordings stop at 5 minutes.");
+          rec.stop();
+        }
+      };
+      tick();
+      recTimer = setInterval(tick, 500);
     } catch (err) {
+      endRecordingUi(); rec = null;
       toast("Microphone unavailable: " + (err.message || err));
     }
   };
