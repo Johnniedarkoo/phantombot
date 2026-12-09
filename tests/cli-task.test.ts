@@ -7,6 +7,7 @@ import { openJournalStore } from "../src/memory/journalIngest.ts";
 import {
   runTaskAdd,
   runTaskCancel,
+  runTaskSkip,
   runTaskList,
   runTaskShow,
 } from "../src/cli/task.ts";
@@ -286,6 +287,35 @@ describe("runTaskList", () => {
     const out = new CaptureStream();
     await runTaskList({ config, store, out });
     expect(out.text).toContain("(no tasks");
+  });
+});
+
+describe("runTaskSkip", () => {
+  test("skips the next run of a recurring task and keeps it active", async () => {
+    await runTaskAdd({
+      config, store, schedule: "0 18 * * *", prompt: "nudge", description: "x",
+      out: new CaptureStream(), err: new CaptureStream(),
+    });
+    const before = store.get(1)!.nextRunAt;
+    const out = new CaptureStream();
+    expect(await runTaskSkip({ config, store, id: 1, out })).toBe(0);
+    expect(out.text).toContain("still active");
+    const after = store.get(1)!;
+    expect(after.active).toBe(true);
+    expect(after.nextRunAt.getTime() - before.getTime()).toBe(24 * 3600_000);
+    expect(await runTaskSkip({ config, store, id: 1, count: 2, out: new CaptureStream() })).toBe(0);
+    expect(store.get(1)!.nextRunAt.getTime() - before.getTime()).toBe(3 * 24 * 3600_000);
+  });
+
+  test("refuses one-off, cancelled and missing tasks", async () => {
+    await runTaskAdd({
+      config, store, relIn: "10m", prompt: "once", description: "o",
+      out: new CaptureStream(), err: new CaptureStream(),
+    });
+    const err = new CaptureStream();
+    expect(await runTaskSkip({ config, store, id: 1, err })).toBe(1);
+    expect(await runTaskSkip({ config, store, id: 99, err })).toBe(1);
+    expect(await runTaskSkip({ config, store, id: 1, count: 0, err })).toBe(2);
   });
 });
 

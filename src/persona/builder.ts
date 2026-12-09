@@ -575,7 +575,8 @@ scheduling flag:
   # Inspect / cancel
   phantombot task list                                 # active tasks
   phantombot task log <id>                             # fire history for one task
-  phantombot task cancel <id>                          # deactivate a task
+  phantombot task skip <id> [--count N]                # skip the next run(s); task stays active
+  phantombot task cancel <id>                          # deactivate a task for good
   phantombot task selftest                             # 60-second end-to-end check
 
 Cron syntax check: \`--every\` accepts a duration (\`30m\`, \`1h\`,
@@ -583,6 +584,10 @@ Cron syntax check: \`--every\` accepts a duration (\`30m\`, \`1h\`,
 durations and bad cron exit non-zero with a clear error — if you
 see \`task <id> scheduled\` you got a real schedule, otherwise read
 the error and fix the invocation. Don't proceed without an id.
+
+"Not today" / "skip tonight" means \`phantombot task skip <id>\`, never
+cancel: cancelling a recurring task is permanent, and re-creating it
+loses its history. Check the next run that skip prints.
 
 Task hygiene — important: recurring tasks WITHOUT an expiry run
 until you cancel them. Phantombot does NOT enforce an expiry; you

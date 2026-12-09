@@ -466,6 +466,45 @@ export async function runTaskCancel(
   }
 }
 
+export interface RunTaskSkipInput {
+  id: number;
+  count?: number;
+  config?: Config;
+  store?: TaskStore;
+  out?: WriteSink;
+  err?: WriteSink;
+}
+
+/** Skip the next run(s) of a recurring task; it stays active. */
+export async function runTaskSkip(input: RunTaskSkipInput): Promise<number> {
+  const out = input.out ?? process.stdout;
+  const err = input.err ?? process.stderr;
+  const count = input.count ?? 1;
+  if (!Number.isInteger(count) || count < 1 || count > 100) {
+    err.write("--count must be a whole number from 1 to 100\n");
+    return 2;
+  }
+  const config = input.config ?? (await loadConfig());
+  const store = input.store ?? (await openTaskStore(config.memoryDbPath));
+  try {
+    const next = store.skip(input.id, count);
+    if (!next) {
+      err.write(
+        `task ${input.id} can't be skipped: it is missing, inactive, a one-off ` +
+          `(cancel a one-off instead), or the skip would pass its expiry\n`,
+      );
+      return 1;
+    }
+    out.write(
+      `task ${input.id} skipped ${count} run${count === 1 ? "" : "s"}; ` +
+        `still active, next run ${next.toISOString()}\n`,
+    );
+    return 0;
+  } finally {
+    if (!input.store) store.close();
+  }
+}
+
 export interface RunTaskLogInput {
   id: number;
   config?: Config;
@@ -739,12 +778,29 @@ export default defineCommand({
       },
     }),
     cancel: defineCommand({
-      meta: { name: "cancel", description: "Deactivate a task by id." },
+      meta: { name: "cancel", description: "Deactivate a task by id, permanently. To skip one run, use skip." },
       args: {
         id: { type: "positional", required: true, description: "Task id." },
       },
       async run({ args }) {
         process.exitCode = await runTaskCancel({ id: Number(args.id) });
+      },
+    }),
+    skip: defineCommand({
+      meta: {
+        name: "skip",
+        description:
+          "Skip the next run(s) of a recurring task; it stays active. Use this, not cancel, for \"not today\".",
+      },
+      args: {
+        id: { type: "positional", required: true, description: "Task id." },
+        count: { type: "string", required: false, description: "How many runs to skip (default 1)." },
+      },
+      async run({ args }) {
+        process.exitCode = await runTaskSkip({
+          id: Number(args.id),
+          count: args.count === undefined ? 1 : Number(args.count),
+        });
       },
     }),
     log: defineCommand({
