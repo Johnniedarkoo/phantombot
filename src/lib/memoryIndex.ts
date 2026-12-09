@@ -101,6 +101,8 @@ export function classifyConversationAudience(
   if (tg) return tg[1]!.startsWith("-") ? "multi-party" : "private";
   if (/^phantomchat:[0-9a-f]+(?::|$)/i.test(conversation)) return "private";
   if (/^(cli|acp)(?::|$)/.test(conversation)) return "private";
+  // The web channel is a one-to-one chat with one signed-in login.
+  if (/^web:[^:]+$/.test(conversation)) return "private";
   if (/^(tick|system):/.test(conversation)) return "private";
   return undefined;
 }
