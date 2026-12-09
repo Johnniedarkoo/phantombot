@@ -181,13 +181,47 @@
   const speech = (() => {
     const btn = $("speak");
     const synth = window.speechSynthesis;
-    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {}, isOn: () => false, voices: () => [], choose() {} };
+    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {}, isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
     const chosenVoice = (lang) => { try { return localStorage.getItem(`voice.${lang}`) || undefined; } catch { return undefined; } };
+    // The persona's own voice, synthesized on the server (English only), played
+    // with Web Audio. The context must be resumed inside a gesture on iOS.
+    let serverVoice = false, audioCtx = null, source = null;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const remote = AudioCtx ? {
+      handles: (lang) => serverVoice && lang === "en" && !!audioCtx,
+      fetch: async (text) => {
+        const r = await fetch("api/speech", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+        if (!r.ok) throw new Error(`speech ${r.status}`);
+        return r.arrayBuffer();
+      },
+      play: (bytes) => new Promise((resolve) => {
+        audioCtx.decodeAudioData(bytes.slice(0)).then((buffer) => {
+          const node = audioCtx.createBufferSource();
+          node.buffer = buffer;
+          node.connect(audioCtx.destination);
+          node.onended = () => { if (source === node) source = null; resolve(); };
+          source = node;
+          node.start();
+        }, () => resolve());
+      }),
+      stop: () => { try { source?.stop(); } catch { /* already stopped */ } source = null; },
+    } : null;
+    const unlockAudio = () => {
+      if (!AudioCtx) return;
+      // Play through the ringer switch, like a media app (Safari 17+).
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* unsupported */ }
+      audioCtx ??= new AudioCtx();
+      audioCtx.resume?.().catch(() => {});
+      const silent = audioCtx.createBuffer(1, 1, 22050);
+      const node = audioCtx.createBufferSource();
+      node.buffer = silent; node.connect(audioCtx.destination); node.start();
+    };
     const speaker = PBSpeech.createSpeaker({
       synth, Utterance: SpeechSynthesisUtterance,
       fallbackLang: /^nl/i.test(navigator.language) ? "nl" : "en",
       chosenVoice,
+      remote,
     });
     let on = false, unlocked = false;
     try { on = localStorage.getItem("speak") === "true"; } catch { /* storage unavailable */ }
@@ -196,7 +230,7 @@
       const label = on ? "Reading replies aloud" : "Read replies aloud";
       btn.setAttribute("aria-label", label); btn.title = label;
     };
-    const unlock = () => { if (on && !unlocked) { speaker.unlock(); unlocked = true; } };
+    const unlock = () => { if (on && !unlocked) { speaker.unlock(); unlockAudio(); unlocked = true; } };
     btn.hidden = false; show();
     btn.addEventListener("click", () => {
       on = !on;
@@ -206,6 +240,10 @@
     });
     // iOS needs a gesture after every launch before speech can play.
     for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, unlock, { capture: true });
+    // Web Audio may only resume on touchend/click on iOS; retry until it runs.
+    for (const type of ["touchend", "click"]) {
+      document.addEventListener(type, () => { if (on && audioCtx?.state !== "running") unlockAudio(); }, { capture: true });
+    }
     // Voices load late on some browsers; asking early starts the load.
     synth.getVoices?.();
     // iOS keeps talking into a backgrounded PWA or stops at random: be explicit.
@@ -216,7 +254,10 @@
       begin: (id, userText, shown) => { if (on) speaker.begin(id, userText, shown); else speaker.stop(); },
       update: (id, text, final) => { if (on) speaker.update(id, text, final); },
       stop: () => speaker.stop(),
-      unlockIfOn: () => { if (on) { speaker.unlock(); unlocked = true; } },
+      unlockIfOn: () => { if (on) { speaker.unlock(); unlockAudio(); unlocked = true; } },
+      /** The server can speak with the persona's voice (from /api/info). */
+      setServerVoice: (available) => { serverVoice = !!available; },
+      get serverVoice() { return serverVoice; },
       isOn: () => on,
       /** English and Dutch voices this device offers, with the one in use marked. */
       voices: () => ["en", "nl"].map((lang) => {
@@ -702,7 +743,8 @@
     const bubble = el.querySelector(".bubble");
     const groups = speech.voices();
     if (!groups.some((g) => g.list.length)) bubble.textContent = "This browser lists no English or Dutch voices.";
-    else bubble.textContent = "Read-aloud voices on this device. Tap one to use it for that language.";
+    else bubble.textContent = "Read-aloud voices on this device. Tap one to use it for that language."
+      + (speech.serverVoice ? " English replies use the persona's own voice from the server; these voices are the fallback." : "");
     for (const { lang, list, current } of groups) {
       if (!list.length) continue;
       const head = document.createElement("div");
@@ -845,6 +887,7 @@
     $("persona").textContent = info.persona || "PhantomBot";
     document.title = info.persona || "PhantomBot";
     micBtn.hidden = !info.voice || !window.MediaRecorder;
+    speech.setServerVoice(info.speech);
     connect();
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("sw.js").catch(() => {});

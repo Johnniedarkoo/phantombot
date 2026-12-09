@@ -159,6 +159,53 @@ describe("createSpeaker", () => {
     expect(f.spoken.map((u: any) => u.text)).toEqual(["Now the new part arrives in English."]);
   });
 
+  test("a server voice plays English sentences in order and fetches ahead", async () => {
+    const f = fakeSynth();
+    const fetched: string[] = [];
+    const played: string[] = [];
+    let finishPlay: () => void = () => {};
+    const remote = {
+      handles: (l: string) => l === "en",
+      fetch: async (t: string) => { fetched.push(t); return `audio:${t}`; },
+      play: (a: string) => { played.push(a); return new Promise<void>((r) => (finishPlay = r)); },
+      stop: () => {},
+    };
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, remote, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "what should I practise");
+    sp.update("t1", "Start with slow chords on the piano. Then play the drums for a while. Record what you like.", true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.spoken.length).toBe(0);
+    expect(played).toEqual(["audio:Start with slow chords on the piano."]);
+    expect(fetched.length).toBe(3); // the next ones are already on their way
+    finishPlay();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(played[1]).toBe("audio:Then play the drums for a while.");
+    finishPlay();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(played[2]).toBe("audio:Record what you like.");
+  });
+
+  test("a failed server fetch is spoken by the device voice, and Dutch stays on the device", async () => {
+    const f = fakeSynth();
+    const remote = {
+      handles: (l: string) => l === "en",
+      fetch: async () => { throw new Error("offline"); },
+      play: async () => {},
+      stop: () => {},
+    };
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, remote, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "hello");
+    sp.update("t1", "This is the only sentence of the answer, and that is fine.", true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.spoken.map((u: any) => u.text)).toEqual(["This is the only sentence of the answer, and that is fine."]);
+
+    const g = fakeSynth();
+    const sp2 = S.createSpeaker({ synth: g.synth, Utterance: g.Utterance, remote, setTimer: g.setTimer, clearTimer: g.clearTimer });
+    sp2.begin("t2", "Kun je me helpen?");
+    sp2.update("t2", "Ja, dat kan ik zeker doen voor je, geen probleem.", true);
+    expect(g.spoken[0].lang).toBe("nl-NL");
+  });
+
   test("updates for another turn are ignored", () => {
     const f = fakeSynth();
     const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });

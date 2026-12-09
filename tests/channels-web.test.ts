@@ -534,6 +534,40 @@ describe("web handler", () => {
     expect(((await r.json()) as { error: string }).error).toMatch(/voice transcription is disabled/);
   });
 
+  test("speech returns one sentence as audio from the configured voice", async () => {
+    const said: string[] = [];
+    const h = handlerWith(scripted([]).run, {
+      synthesizeImpl: async (_c: Config, text: string) => {
+        said.push(text);
+        return { ok: true, audio: { data: Buffer.from([1, 2, 3]), mime: "audio/mpeg" } };
+      },
+    });
+    const post = (body: unknown) =>
+      h(req("/api/speech", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }), LOOP);
+    const r = await post({ text: "  Hello there.  " });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toBe("audio/mpeg");
+    expect([...new Uint8Array(await r.arrayBuffer())]).toEqual([1, 2, 3]);
+    expect(said).toEqual(["Hello there."]);
+    expect((await post({ text: "" })).status).toBe(400);
+    expect((await post({ text: "x".repeat(1001) })).status).toBe(413);
+  });
+
+  test("speech reports a synthesis failure without the provider's details", async () => {
+    const h = handlerWith(scripted([]).run, {
+      synthesizeImpl: async () => ({ ok: false, error: "secret upstream detail" }),
+    });
+    const r = await h(req("/api/speech", { method: "POST", body: JSON.stringify({ text: "Hi." }) }), LOOP);
+    expect(r.status).toBe(502);
+    expect(await r.text()).not.toContain("secret");
+  });
+
+  test("info says whether the server can speak", async () => {
+    const h = handlerWith(scripted([]).run, { ttsSupportImpl: async () => ({ ok: true }) });
+    const r = await h(req("/api/info"), LOOP);
+    expect(((await r.json()) as { speech: boolean }).speech).toBe(true);
+  });
+
   test("voice transcript starts a turn", async () => {
     const s = scripted([{ type: "done", finalText: "heard you" }]);
     const h = handlerWith(s.run, {

@@ -119,16 +119,47 @@
    * The read-aloud queue. One utterance in flight at a time: iOS drops
    * utterances queued in the synth itself and Chrome cuts long ones off, so
    * the queue is ours and each piece is one sentence.
+   *
+   * `remote`, when given, is a server voice: { handles(lang), fetch(text) →
+   * Promise<audio>, play(audio) → Promise (resolves when done), stop() }. For a
+   * language it handles, the next few sentences are fetched ahead while the
+   * current one plays; a failed fetch is spoken by the device voice instead.
    */
-  function createSpeaker({ synth, Utterance, fallbackLang = "en", chosenVoice = () => undefined, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  function createSpeaker({ synth, Utterance, fallbackLang = "en", chosenVoice = () => undefined, remote = null, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let turnId = null, raw = "", spoken = 0, lang, hint = "", queue = [], speaking = null, silenced = false;
     let watchdog;
 
     function voiceFor(l) { return pickVoice(synth.getVoices ? synth.getVoices() : [], l, chosenVoice(l)); }
 
+    const PREFETCH = 3;
+
     function pump() {
       if (speaking || !queue.length || !lang) return;
-      const text = queue.shift();
+      if (remote && remote.handles(lang)) return pumpRemote();
+      speakLocal(queue.shift().text);
+    }
+
+    function prefetch() {
+      for (const item of queue.slice(0, PREFETCH)) {
+        if (!item.audio) item.audio = Promise.resolve().then(() => remote.fetch(item.text)).catch(() => null);
+      }
+    }
+
+    function pumpRemote() {
+      prefetch();
+      const item = queue.shift();
+      const token = { remote: true };
+      speaking = token;
+      prefetch();
+      const finish = () => { if (speaking === token) { speaking = null; pump(); } };
+      item.audio.then((audio) => {
+        if (speaking !== token) return;
+        if (!audio) { speaking = null; speakLocal(item.text); return; }
+        Promise.resolve(remote.play(audio)).then(finish, finish);
+      });
+    }
+
+    function speakLocal(text) {
       const u = new Utterance(text);
       u.lang = lang === "nl" ? "nl-NL" : "en-US";
       const voice = voiceFor(lang);
@@ -176,7 +207,7 @@
         raw = text;
         const { text: piece, to } = nextChunk(raw, spoken, final);
         spoken = to;
-        queue.push(...sentences(piece));
+        queue.push(...sentences(piece).map((text) => ({ text })));
         decide(final);
         pump();
       },
@@ -187,6 +218,7 @@
         clearTimer(watchdog);
         speaking = null;
         try { synth.cancel(); } catch { /* ignore */ }
+        try { remote?.stop(); } catch { /* ignore */ }
       },
       get speaking() { return !!speaking; },
       get lang() { return lang; },

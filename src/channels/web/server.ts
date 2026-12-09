@@ -8,6 +8,7 @@
  *   POST /api/message         multipart: text + image files → turn / command
  *   POST /api/voice           multipart: audio → transcript → turn
  *                             (`mode=transcribe`: transcript only, no turn)
+ *   POST /api/speech          JSON { text } → one sentence as audio (configured TTS)
  *   POST /api/stop            abort the turn in flight
  *   GET  /api/file/<name>     an image this conversation uploaded
  *   GET  /api/push/key        the server's Web Push public key
@@ -25,7 +26,7 @@ import { extname, join, resolve } from "node:path";
 
 import type { Config, WebChannelSettings } from "../../config.ts";
 import type { Harness, HarnessChunk } from "../../harnesses/types.ts";
-import { sttSupport, transcribe } from "../../lib/audio.ts";
+import { sttSupport, synthesize, transcribe, ttsSupport } from "../../lib/audio.ts";
 import type { WriteSink } from "../../lib/io.ts";
 import { log } from "../../lib/logger.ts";
 import { DEFAULT_STT_TIMEOUT_MS } from "../../lib/voice.ts";
@@ -53,6 +54,8 @@ import {
 
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_IMAGES = 6;
+/** One read-aloud request is one sentence or line of a reply. */
+export const MAX_SPEECH_CHARS = 1000;
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const SSE_PING_MS = 20_000;
 const FILE_NAME = /^[0-9a-f]{16}\.(jpg|png|gif|webp|heic)$/;
@@ -94,6 +97,8 @@ export interface WebServerInput {
   inboxRoot?: (conversation: string) => string;
   transcribeImpl?: typeof transcribe;
   sttSupportImpl?: typeof sttSupport;
+  synthesizeImpl?: typeof synthesize;
+  ttsSupportImpl?: typeof ttsSupport;
   /** Port override (tests pass 0 for an ephemeral port). */
   port?: number;
   /** Called once the socket is listening, with the bound port. */
@@ -116,6 +121,24 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
   const inboxFor = input.inboxRoot ?? ((c: string) => inboxDir(c));
   const doTranscribe = input.transcribeImpl ?? transcribe;
   const doSttSupport = input.sttSupportImpl ?? sttSupport;
+  const doSynthesize = input.synthesizeImpl ?? synthesize;
+  const doTtsSupport = input.ttsSupportImpl ?? ttsSupport;
+
+  /** Read-aloud with the persona's own voice: one short piece of a reply. */
+  async function speech(req: Request): Promise<Response> {
+    const body = (await req.json().catch(() => ({}))) as { text?: unknown };
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!text) return json({ error: "text is empty" }, 400);
+    if (text.length > MAX_SPEECH_CHARS) return json({ error: "text too long" }, 413);
+    const r = await doSynthesize(input.config, text);
+    if (!r.ok) {
+      log.warn("web: speech synthesis failed", { error: r.error });
+      return json({ error: "speech synthesis failed" }, 502);
+    }
+    return new Response(new Uint8Array(r.audio.data), {
+      headers: { "content-type": r.audio.mime, "cache-control": "no-store" },
+    });
+  }
 
   const sessionFor = (login: string): WebSession => {
     let s = sessions.get(login);
@@ -357,6 +380,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       if (req.method === "GET" && !path.startsWith("/api/")) return await staticFile(path);
       if (req.method === "GET" && path === "/api/info") {
         const stt = await doSttSupport(input.config);
+        const tts = await doTtsSupport(input.config);
         const pushOn = input.settings.pushNotifications === true;
         const subscribed = pushOn
           ? (await readSubscriptions(input.agentDir)).some((s) => s.login === auth.login.toLowerCase())
@@ -365,6 +389,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
           persona: input.persona,
           login: auth.login,
           voice: stt.ok,
+          speech: tts.ok,
           push: pushOn,
           pushSubscribed: subscribed,
           maxImages: MAX_IMAGES,
@@ -381,6 +406,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       }
       if (req.method === "POST" && path === "/api/message") return await message(session, req);
       if (req.method === "POST" && path === "/api/voice") return await voice(session, req);
+      if (req.method === "POST" && path === "/api/speech") return await speech(req);
       if (
         (req.method === "GET" && path === "/api/push/key") ||
         (req.method === "POST" && (path === "/api/push/subscribe" || path === "/api/push/unsubscribe"))
