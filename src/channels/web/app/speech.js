@@ -235,14 +235,18 @@
    * (RMS, 0..1) every few tens of milliseconds. The first `calibrateMs` set the
    * room's noise floor; speech is a level well above it. Returns "silence" once
    * speech was heard and then `silenceMs` passed without any, "nospeech" when
-   * nothing was heard within `noSpeechMs`, otherwise undefined.
+   * nothing was heard within `noSpeechMs`, "deadmeter" when every level so far
+   * was exactly zero for `deadMs` (a real microphone always hears some noise),
+   * otherwise undefined.
    */
-  function createSilenceDetector({ silenceMs = 1500, noSpeechMs = 8000, calibrateMs = 300, minLevel = 0.015 } = {}) {
-    let start, floor = 0, samples = 0, heard = false, lastVoice = 0, done = false;
+  function createSilenceDetector({ silenceMs = 1500, noSpeechMs = 8000, calibrateMs = 300, minLevel = 0.015, deadMs = 1000 } = {}) {
+    let start, floor = 0, samples = 0, heard = false, lastVoice = 0, done = false, peak = 0;
     return {
       feed(level, now) {
         if (done) return undefined;
         if (start === undefined) start = now;
+        peak = Math.max(peak, level);
+        if (peak === 0 && now - start >= deadMs) { done = true; return "deadmeter"; }
         if (now - start < calibrateMs) {
           floor = (floor * samples + level) / (samples + 1); samples++;
           return undefined;

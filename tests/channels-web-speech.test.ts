@@ -261,6 +261,11 @@ describe("createSilenceDetector", () => {
     expect(run(series(0, 4000, 0.006))?.r).toBe("nospeech");
   });
 
+  test("a meter that reads only zeros is reported as dead, not as silence", () => {
+    expect(run(series(0, 4000, 0))?.r).toBe("deadmeter");
+    expect(run(series(0, 4000, 0.0001))?.r).toBe("nospeech");
+  });
+
   test("a noisy room raises the bar for speech", () => {
     // Steady background at 0.05 is not speech; talking at 0.2 is.
     expect(run(series(0, 4000, 0.05))?.r).toBe("nospeech");

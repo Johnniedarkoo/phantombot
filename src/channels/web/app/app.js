@@ -284,7 +284,8 @@
     synth.getVoices?.();
     // iOS keeps talking into a backgrounded PWA or stops at random: be explicit.
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) { speaker.stop(); unlocked = false; }
+      // Unlock again on the next tap: iOS may suspend the player meanwhile.
+      if (document.hidden) { speaker.stop(); unlocked = false; playerUnlocked = false; }
     });
     return {
       begin: (id, userText, shown) => {
@@ -894,6 +895,12 @@
   let recAction = null;   // "send" | "cancel" | "nospeech" once the recording is ending
   let recStream = null, vadCtx = null, vadStop = null;
 
+  function closeMeter() {
+    vadStop?.(); vadStop = null;
+    try { vadCtx?.close(); } catch { /* already closed */ }
+    vadCtx = null;
+  }
+
   function finishRecording(action) {
     if (!rec || recAction) return;
     recAction = action;
@@ -922,6 +929,13 @@
         const result = detector.feed(Math.sqrt(sum / buf.length), Date.now());
         if (result === "silence") finishRecording("send");
         else if (result === "nospeech") finishRecording("nospeech");
+        else if (result === "deadmeter") {
+          // The meter hears nothing at all (iOS after the app was in the
+          // background): keep recording and let the mic tap send it.
+          vadStop?.(); vadStop = null;
+          recMode = "tap-manual";
+          clientLog("voice level meter dead", `ctx ${vadCtx?.state}, track muted ${stream.getAudioTracks()[0]?.muted}`);
+        }
       }, 50);
       vadStop = () => { clearInterval(timer); try { src.disconnect(); } catch { /* gone */ } };
     } catch { /* no level meter: the mic tap still sends */ }
@@ -987,7 +1001,7 @@
       chunks = []; recCancelled = false; recStart = Date.now(); recAction = null; recMode = null;
       rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
       rec.onstop = async () => {
-        vadStop?.(); vadStop = null;
+        closeMeter();
         stream.getTracks().forEach((t) => t.stop());
         endRecordingUi();
         const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
@@ -1005,6 +1019,7 @@
       const tick = () => {
         const ms = Date.now() - recStart;
         const hint = recMode === "tap" ? "sends after a pause · tap the mic to send now"
+          : recMode === "tap-manual" ? "tap the mic to send"
           : recMode === null && press && Date.now() - press.downAt >= HOLD_MS ? "release to send · slide off to discard"
           : "";
         setActivity(`recording ${fmtDuration(ms)}${hint ? " · " + hint : ""}`);
@@ -1030,7 +1045,9 @@
     if (rec) { finishRecording("send"); return; } // second tap: send now
     try { micBtn.setPointerCapture(e.pointerId); } catch { /* not supported */ }
     // iOS only starts an AudioContext inside a gesture; the pause detector needs one.
-    if (AudioCtx) { try { vadCtx ??= new AudioCtx(); vadCtx.resume?.().catch(() => {}); } catch { /* no meter */ } }
+    // A fresh one per recording: iOS suspends a kept one in the background.
+    closeMeter();
+    if (AudioCtx) { try { vadCtx = new AudioCtx(); vadCtx.resume?.().catch(() => {}); } catch { /* no meter */ } }
     press = { downAt: Date.now() };
     await Promise.race([unlocked, new Promise((r) => setTimeout(r, 400))]);
     startRecording();
@@ -1048,6 +1065,10 @@
     decidePress();
   });
   micBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+  // Leaving the app mid-recording: iOS stops the microphone, so discard it.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { press = null; finishRecording("cancel"); closeMeter(); }
+  });
 
   // ---------- boot ----------
   (async () => {
