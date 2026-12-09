@@ -225,5 +225,32 @@
     };
   }
 
-  root.PBSpeech = { speakableText, sentences, nextChunk, detectLang, pickVoice, createSpeaker, fenceRanges };
+  /**
+   * End-of-speech detection for a tap-to-talk recording. Feed it the mic level
+   * (RMS, 0..1) every few tens of milliseconds. The first `calibrateMs` set the
+   * room's noise floor; speech is a level well above it. Returns "silence" once
+   * speech was heard and then `silenceMs` passed without any, "nospeech" when
+   * nothing was heard within `noSpeechMs`, otherwise undefined.
+   */
+  function createSilenceDetector({ silenceMs = 1500, noSpeechMs = 8000, calibrateMs = 300, minLevel = 0.015 } = {}) {
+    let start, floor = 0, samples = 0, heard = false, lastVoice = 0, done = false;
+    return {
+      feed(level, now) {
+        if (done) return undefined;
+        if (start === undefined) start = now;
+        if (now - start < calibrateMs) {
+          floor = (floor * samples + level) / (samples + 1); samples++;
+          return undefined;
+        }
+        const threshold = Math.max(floor * 2.5, floor + 0.01, minLevel);
+        if (level > threshold) { heard = true; lastVoice = now; }
+        if (heard && now - lastVoice >= silenceMs) { done = true; return "silence"; }
+        if (!heard && now - start >= noSpeechMs) { done = true; return "nospeech"; }
+        return undefined;
+      },
+      get heard() { return heard; },
+    };
+  }
+
+  root.PBSpeech = { speakableText, sentences, nextChunk, detectLang, pickVoice, createSpeaker, createSilenceDetector, fenceRanges };
 })(typeof window !== "undefined" ? window : globalThis);

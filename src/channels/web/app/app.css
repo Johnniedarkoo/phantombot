@@ -199,3 +199,5 @@ button.icon:disabled { opacity: .4; }
 .msg.notice ul.voices { list-style: none; margin: 4px 0 0; padding: 0; }
 .msg.notice ul.voices li { padding: 6px 0; cursor: pointer; color: var(--text); white-space: normal; }
 .msg.notice ul.voices small { display: block; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+/* Hold-to-talk: no text selection, callout or scrolling while the mic is held. */
+#mic { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }

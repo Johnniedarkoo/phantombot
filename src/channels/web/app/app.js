@@ -614,6 +614,7 @@
     ["model", "Show or switch the model"],
     ["help", "List slash commands"],
     ["voices", "Choose the read-aloud voice (this device)"],
+    ["silence", "Pause, in seconds, that sends a tapped voice message (this device)"],
   ];
   const commandMenu = $("command-menu");
   let activeCommand = -1;
@@ -784,6 +785,19 @@
       showVoices();
       return;
     }
+    const silenceCmd = /^\/silence(?:\s+(\S+))?$/.exec(text);
+    if (silenceCmd && pending.length === 0) {
+      textEl.value = ""; autosize(); closeCommandMenu();
+      const secs = silenceCmd[1] === undefined ? undefined : Number(silenceCmd[1].replace(",", "."));
+      if (secs !== undefined && (!(secs >= 0.5) || secs > 10)) {
+        toast("Use a pause between 0.5 and 10 seconds, e.g. /silence 2");
+        return;
+      }
+      if (secs !== undefined) { try { localStorage.setItem(SILENCE_KEY, String(Math.round(secs * 1000))); } catch { /* storage unavailable */ } }
+      log.append(noticeEl(`A tapped voice message is sent after ${(silenceMs() / 1000).toFixed(1)} s of silence on this device.${secs === undefined ? " Change it with /silence 2 (0.5 to 10 seconds)." : ""}`));
+      scroll(true);
+      return;
+    }
     if (!text && pending.length === 0) return;
     const fd = new FormData();
     fd.set("text", text);
@@ -806,8 +820,8 @@
   stopBtn.onclick = () => { speech.stop(); post("api/stop"); };
 
   // ---------- voice ----------
-  // Record → transcribe on the server → the text lands in the message box
-  // so it can be checked and edited before sending. The audio is never kept.
+  // Record → transcribe on the server → sent as a message (or, when the
+  // composer is in use, put in the message box). The audio is never kept.
   const MAX_RECORDING_MS = 5 * 60 * 1000;
   const micCancelBtn = $("mic-cancel");
   let rec = null, chunks = [], recStart = 0, recTimer = null, recCancelled = false;
@@ -824,13 +838,107 @@
     micBtn.setAttribute("aria-label", "Record voice"); micBtn.title = "Record voice";
     micCancelBtn.hidden = true;
   }
-  micCancelBtn.onclick = () => {
-    if (!rec) return;
-    recCancelled = true;
-    rec.stop();
+  micCancelBtn.onclick = () => finishRecording("cancel");
+
+  // Two ways to talk, both sent straight away when the composer is empty:
+  //  - tap: listen until a pause (see /silence), or tap the mic again to send now;
+  //  - hold: record while held, release to send, slide off the button to discard.
+  // With text or photos in the composer, or a reply still running, the
+  // transcript goes into the composer instead, as before.
+  const HOLD_MS = 350;
+  const SILENCE_KEY = "phantombot.web.silenceMs";
+  const silenceMs = () => {
+    let v; try { v = Number(localStorage.getItem(SILENCE_KEY)); } catch { /* storage unavailable */ }
+    return v >= 500 && v <= 10000 ? v : 1500;
   };
-  micBtn.onclick = async () => {
-    if (rec) { rec.stop(); return; }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  let press = null;       // { downAt, upAt, inside, holdTimer } while the button decides tap vs hold
+  let recMode = null;     // "tap" | "hold"
+  let recAction = null;   // "send" | "cancel" | "nospeech" once the recording is ending
+  let recStream = null, vadCtx = null, vadStop = null;
+
+  function finishRecording(action) {
+    if (!rec || recAction) return;
+    recAction = action;
+    vadStop?.(); vadStop = null;
+    rec.stop();
+  }
+
+  function insideMic(e) {
+    const r = micBtn.getBoundingClientRect(), m = 24;
+    return e.clientX >= r.left - m && e.clientX <= r.right + m && e.clientY >= r.top - m && e.clientY <= r.bottom + m;
+  }
+
+  function listenForPause(stream) {
+    if (!vadCtx) return;
+    try {
+      const src = vadCtx.createMediaStreamSource(stream);
+      const analyser = vadCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      src.connect(analyser);
+      const buf = new Float32Array(analyser.fftSize);
+      const detector = PBSpeech.createSilenceDetector({ silenceMs: silenceMs() });
+      const timer = setInterval(() => {
+        analyser.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (const v of buf) sum += v * v;
+        const result = detector.feed(Math.sqrt(sum / buf.length), Date.now());
+        if (result === "silence") finishRecording("send");
+        else if (result === "nospeech") finishRecording("nospeech");
+      }, 50);
+      vadStop = () => { clearInterval(timer); try { src.disconnect(); } catch { /* gone */ } };
+    } catch { /* no level meter: the mic tap still sends */ }
+  }
+
+  /** Both the press and the recorder are known: settle tap vs hold. */
+  function decidePress() {
+    if (!rec || !press || press.upAt === undefined) return;
+    const p = press; press = null;
+    clearTimeout(p.holdTimer);
+    if (p.upAt - p.downAt >= HOLD_MS) {
+      recMode = "hold";
+      finishRecording(p.inside ? "send" : "cancel");
+    } else {
+      recMode = "tap";
+      listenForPause(recStream);
+    }
+  }
+
+  async function uploadRecording(blob) {
+    const name = "voice." + (blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm");
+    const direct = !busy && !textEl.value.trim() && pending.length === 0;
+    const fd = new FormData();
+    fd.set("audio", blob, name);
+    if (direct) { if (speech.isOn()) fd.set("spoken", "1"); }
+    else fd.set("mode", "transcribe");
+    setActivity("transcribing…");
+    try {
+      let r = await fetch("api/voice", { method: "POST", body: fd });
+      let body = await r.json().catch(() => ({}));
+      if (direct && r.status === 409) {
+        // A reply started meanwhile: keep the words in the composer instead.
+        fd.set("mode", "transcribe");
+        r = await fetch("api/voice", { method: "POST", body: fd });
+        body = await r.json().catch(() => ({}));
+        if (r.ok) body.inserted = true;
+      }
+      if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+      if (!direct || body.inserted) {
+        const before = textEl.value.trim();
+        textEl.value = before ? `${before} ${body.transcript}` : body.transcript;
+        dictated = true;
+        autosize();
+        textEl.focus();
+        textEl.setSelectionRange(textEl.value.length, textEl.value.length);
+      }
+    } catch (err) {
+      toast(err.message || String(err), 6000);
+    } finally {
+      if (activityEl.textContent === "transcribing…") setActivity("");
+    }
+  }
+
+  async function startRecording() {
     speech.stop();
     setAudioSession("auto");
     try {
@@ -838,54 +946,68 @@
       // iOS Safari records audio/mp4 (AAC); others webm or ogg Opus.
       const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/ogg;codecs=opus"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
       rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-      chunks = []; recCancelled = false; recStart = Date.now();
+      recStream = stream;
+      chunks = []; recCancelled = false; recStart = Date.now(); recAction = null; recMode = null;
       rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
       rec.onstop = async () => {
+        vadStop?.(); vadStop = null;
         stream.getTracks().forEach((t) => t.stop());
         endRecordingUi();
         const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-        rec = null; chunks = [];
-        if (recCancelled) { setActivity(""); toast("Recording discarded."); return; }
+        const action = recAction;
+        rec = null; chunks = []; recStream = null; recAction = null; recMode = null; press = null;
+        if (action === "cancel") { setActivity(""); toast("Recording discarded."); return; }
+        if (action === "nospeech") { setActivity(""); toast("Didn't hear anything."); return; }
         if (blob.size < 1000) { setActivity(""); return; }
-        const fd = new FormData();
-        fd.set("mode", "transcribe");
-        fd.set("audio", blob, "voice." + (blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm"));
-        setActivity("transcribing…");
-        try {
-          const r = await fetch("api/voice", { method: "POST", body: fd });
-          const body = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
-          const before = textEl.value.trim();
-          textEl.value = before ? `${before} ${body.transcript}` : body.transcript;
-          dictated = true;
-          autosize();
-          textEl.focus();
-          textEl.setSelectionRange(textEl.value.length, textEl.value.length);
-        } catch (err) {
-          toast(err.message || String(err), 6000);
-        } finally {
-          if (activityEl.textContent === "transcribing…") setActivity("");
-        }
+        await uploadRecording(blob);
       };
       rec.start(1000);
       micBtn.classList.add("recording");
-      micBtn.setAttribute("aria-label", "Stop recording"); micBtn.title = "Stop recording";
+      micBtn.setAttribute("aria-label", "Send recording"); micBtn.title = "Send recording";
       micCancelBtn.hidden = false;
       const tick = () => {
         const ms = Date.now() - recStart;
-        setActivity(`recording ${fmtDuration(ms)} · tap the mic to finish`);
+        const hint = recMode === "tap" ? "sends after a pause · tap the mic to send now"
+          : recMode === null && press && Date.now() - press.downAt >= HOLD_MS ? "release to send · slide off to discard"
+          : "";
+        setActivity(`recording ${fmtDuration(ms)}${hint ? " · " + hint : ""}`);
         if (ms >= MAX_RECORDING_MS && rec?.state === "recording") {
           toast("Recordings stop at 5 minutes.");
-          rec.stop();
+          finishRecording("send");
         }
       };
       tick();
-      recTimer = setInterval(tick, 500);
+      recTimer = setInterval(tick, 250);
+      decidePress();
     } catch (err) {
-      endRecordingUi(); rec = null;
+      endRecordingUi(); rec = null; press = null;
       toast("Microphone unavailable: " + (err.message || err));
     }
-  };
+  }
+
+  micBtn.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    speech.unlockIfOn(); // A gesture: the reply to this message may speak.
+    if (rec) { finishRecording("send"); return; } // second tap: send now
+    try { micBtn.setPointerCapture(e.pointerId); } catch { /* not supported */ }
+    // iOS only starts an AudioContext inside a gesture; the pause detector needs one.
+    if (AudioCtx) { try { vadCtx ??= new AudioCtx(); vadCtx.resume?.().catch(() => {}); } catch { /* no meter */ } }
+    press = { downAt: Date.now() };
+    startRecording();
+  });
+  micBtn.addEventListener("pointerup", (e) => {
+    if (!press) return;
+    press.upAt = Date.now();
+    press.inside = insideMic(e);
+    decidePress();
+  });
+  micBtn.addEventListener("pointercancel", () => {
+    if (!press) return;
+    press.upAt = Date.now();
+    press.inside = false; // the system took the touch over: treat as slid off
+    decidePress();
+  });
+  micBtn.addEventListener("contextmenu", (e) => e.preventDefault());
 
   // ---------- boot ----------
   (async () => {

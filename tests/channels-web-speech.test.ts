@@ -214,3 +214,41 @@ describe("createSpeaker", () => {
     expect(f.spoken.length).toBe(0);
   });
 });
+
+describe("createSilenceDetector", () => {
+  const run = (levels: Array<[number, number]>, opts = {}) => {
+    const d = S.createSilenceDetector({ silenceMs: 1000, noSpeechMs: 3000, ...opts });
+    for (const [t, level] of levels) {
+      const r = d.feed(level, t);
+      if (r) return { r, t };
+    }
+    return undefined;
+  };
+  const series = (from: number, to: number, level: number) => {
+    const out: Array<[number, number]> = [];
+    for (let t = from; t < to; t += 50) out.push([t, level]);
+    return out;
+  };
+
+  test("ends after speech followed by a pause", () => {
+    const end = run([...series(0, 300, 0.005), ...series(300, 2000, 0.1), ...series(2000, 5000, 0.006)]);
+    expect(end?.r).toBe("silence");
+    expect(end!.t).toBeGreaterThanOrEqual(2950);
+    expect(end!.t).toBeLessThan(3100);
+  });
+
+  test("a short pause mid-sentence does not end it", () => {
+    const end = run([...series(0, 300, 0.005), ...series(300, 1000, 0.1), ...series(1000, 1600, 0.006), ...series(1600, 2500, 0.1)]);
+    expect(end).toBeUndefined();
+  });
+
+  test("gives up when nothing is said", () => {
+    expect(run(series(0, 4000, 0.006))?.r).toBe("nospeech");
+  });
+
+  test("a noisy room raises the bar for speech", () => {
+    // Steady background at 0.05 is not speech; talking at 0.2 is.
+    expect(run(series(0, 4000, 0.05))?.r).toBe("nospeech");
+    expect(run([...series(0, 300, 0.05), ...series(300, 1500, 0.2), ...series(1500, 3000, 0.05)])?.r).toBe("silence");
+  });
+});
