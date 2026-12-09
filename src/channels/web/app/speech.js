@@ -85,12 +85,12 @@
   }
 
   const NL = new Set("de het een en is niet ik je jij dat die van voor met op te zijn wat er maar ook nog al wel om naar dit kan hoe bij uit mijn jouw wij we ze zij hebt heb heeft wordt worden graag morgen vandaag goed dank alvast hier daar waar wanneer omdat dus".split(" "));
-  const EN = new Set("the a an and is not i you that of for with on to be what there but also it this can how at my your we they has have was were will would today tomorrow good thanks here where when because so are do does".split(" "));
+  const EN = new Set("the a an and is not i you that of for with on to be what there but also it this can how at my your we they has have was were will would today tomorrow good thanks here where when because so are do does just from if or yes no now it's i'm here's let's which these those".split(" "));
 
   /** "nl" or "en" by function words, or undefined when it cannot tell. */
   function detectLang(text) {
     let nl = 0, en = 0;
-    for (const w of String(text || "").toLowerCase().match(/\p{L}+/gu) || []) {
+    for (const w of String(text || "").toLowerCase().match(/\p{L}+(?:'\p{L}+)?/gu) || []) {
       if (NL.has(w)) nl++;
       if (EN.has(w)) en++;
     }
@@ -190,7 +190,11 @@
       if (lang) return;
       const sample = speakableText(raw.slice(0, spoken));
       if (sample.length < 60 && !force) return;
-      lang = detectLang(sample) || detectLang(hint) || fallbackLang;
+      const own = detectLang(sample);
+      // The reply's own words decide; the user's message only when the reply
+      // stays unclear (a Dutch question can get an English answer).
+      if (!own && !force && sample.length < 300) return;
+      lang = own || detectLang(hint) || fallbackLang;
     }
 
     return {

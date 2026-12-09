@@ -221,6 +221,16 @@ describe("createSpeaker", () => {
     expect(g.spoken[0].lang).toBe("nl-NL");
   });
 
+  test("an unclear English opening is not read in the language of a Dutch question", () => {
+    const f = fakeSynth();
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer, fallbackLang: "nl" });
+    sp.begin("t1", "Kun je de nieuwe versie van de app controleren voor mij?");
+    sp.update("t1", "Checked: PhantomBot 1.1.430, web channel, Pocket TTS, Eponine. ");
+    expect(f.spoken.length).toBe(0); // still unclear: wait for more
+    sp.update("t1", "Checked: PhantomBot 1.1.430, web channel, Pocket TTS, Eponine. Everything is running and the voice works on your phone.", true);
+    expect(f.spoken[0].lang).toMatch(/^en/);
+  });
+
   test("pause keeps the place and resume goes on from the interrupted sentence", () => {
     const f = fakeSynth();
     const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });
