@@ -195,7 +195,7 @@
   const speech = (() => {
     const btn = $("speak");
     const synth = window.speechSynthesis;
-    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {}, isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
+    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
     const chosenVoice = (lang) => { try { return localStorage.getItem(`voice.${lang}`) || undefined; } catch { return undefined; } };
     // The persona's own voice, synthesized on the server (English only). It
@@ -208,7 +208,8 @@
     player.setAttribute("playsinline", "");
     const SILENT_WAV = "data:audio/wav;base64,UklGRmQGAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     const remote = {
-      handles: (lang) => serverVoice && lang === "en" && playerUnlocked,
+      // Always try: if iOS refuses, play() resolves false and the device voice reads it.
+      handles: (lang) => serverVoice && lang === "en",
       fetch: async (text) => {
         const r = await fetch("api/speech", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
         if (!r.ok) throw new Error(`speech ${r.status}`);
@@ -241,10 +242,16 @@
       }),
       stop: () => { try { player.pause(); } catch { /* not playing */ } },
     };
+    let unlockReported = false, unlocking = null;
+    /** Start the player once inside a gesture so iOS lets it play later. */
     const unlockAudio = () => {
-      if (playerUnlocked) return;
+      if (playerUnlocked) return Promise.resolve();
+      if (unlocking) return unlocking; // one attempt at a time: a new src would abort it
       player.src = SILENT_WAV;
-      player.play().then(() => { playerUnlocked = true; }, () => {});
+      unlocking = player.play().then(() => { playerUnlocked = true; }, (e) => {
+        if (!unlockReported) { unlockReported = true; clientLog("speech unlock failed", `play() ${e?.name || e}`); }
+      }).finally(() => { unlocking = null; });
+      return unlocking;
     };
     const speaker = PBSpeech.createSpeaker({
       synth, Utterance: SpeechSynthesisUtterance,
@@ -280,10 +287,19 @@
       if (document.hidden) { speaker.stop(); unlocked = false; }
     });
     return {
-      begin: (id, userText, shown) => { if (on) speaker.begin(id, userText, shown); else speaker.stop(); },
+      begin: (id, userText, shown) => {
+        if (!on) { speaker.stop(); return; }
+        // Speaker, not earpiece, for either voice; not while recording.
+        if (!rec) setAudioSession("playback");
+        speaker.begin(id, userText, shown);
+      },
       update: (id, text, final) => { if (on) speaker.update(id, text, final); },
       stop: () => speaker.stop(),
-      unlockIfOn: () => { if (on) { speaker.unlock(); unlockAudio(); unlocked = true; } },
+      unlockIfOn: () => {
+        if (!on) return Promise.resolve();
+        speaker.unlock(); unlocked = true;
+        return unlockAudio();
+      },
       /** The server can speak with the persona's voice (from /api/info). */
       setServerVoice: (available) => { serverVoice = !!available; },
       get serverVoice() { return serverVoice; },
@@ -1006,14 +1022,17 @@
     }
   }
 
-  micBtn.addEventListener("pointerdown", (e) => {
+  micBtn.addEventListener("pointerdown", async (e) => {
     e.preventDefault();
-    speech.unlockIfOn(); // A gesture: the reply to this message may speak.
+    // A gesture: unlock read-aloud for the reply to this message. Let it finish
+    // before the mic opens; starting a recording cancels a pending play on iOS.
+    const unlocked = speech.unlockIfOn();
     if (rec) { finishRecording("send"); return; } // second tap: send now
     try { micBtn.setPointerCapture(e.pointerId); } catch { /* not supported */ }
     // iOS only starts an AudioContext inside a gesture; the pause detector needs one.
     if (AudioCtx) { try { vadCtx ??= new AudioCtx(); vadCtx.resume?.().catch(() => {}); } catch { /* no meter */ } }
     press = { downAt: Date.now() };
+    await Promise.race([unlocked, new Promise((r) => setTimeout(r, 400))]);
     startRecording();
   });
   micBtn.addEventListener("pointerup", (e) => {
