@@ -280,3 +280,31 @@ export function runtimeModelsUrl(baseUrl: string): string {
   const normalized = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
   return new URL("models", normalized).toString();
 }
+
+/**
+ * llama.cpp slot pinning. phantombot sets PHANTOMBOT_LLAMACPP_SLOT per spawn
+ * to "chat" or "background"; requests to the llamacpp provider then carry
+ * llama-server's `id_slot`, so a background call (a task wake, a judge or
+ * extraction call) never evicts the chat's cached prompt. A server with fewer
+ * slots ignores an unknown id and picks a slot itself.
+ */
+export const ENV_LLAMACPP_SLOT = "PHANTOMBOT_LLAMACPP_SLOT";
+export const LLAMACPP_SLOTS = { chat: 0, background: 1 } as const;
+
+export function llamacppSlotFromEnv(
+  env: Record<string, string | undefined>,
+): number | undefined {
+  const role = env[ENV_LLAMACPP_SLOT]?.trim();
+  return role === "chat" || role === "background" ? LLAMACPP_SLOTS[role] : undefined;
+}
+
+/** The payload with `id_slot` for a llamacpp request; undefined leaves it unchanged. */
+export function withLlamacppSlot(
+  payload: unknown,
+  provider: string | undefined,
+  slot: number | undefined,
+): Record<string, unknown> | undefined {
+  if (slot === undefined || provider !== "llamacpp") return undefined;
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  return { ...(payload as Record<string, unknown>), id_slot: slot };
+}

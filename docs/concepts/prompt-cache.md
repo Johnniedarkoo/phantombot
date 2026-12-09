@@ -42,6 +42,20 @@ instead of the system prompt. A digest is shown once, so in the system prompt
 it would change the prompt twice, once when it appears and once when it is
 gone, and rebase the epoch both times.
 
+## Keeping background work off the chat's slot (llama.cpp)
+
+A llama-server with one slot holds one cached prompt. A task wake, threat
+judge or fact-extraction call that runs between two chat turns replaces it,
+so the next chat turn reprocesses its whole prompt even though phantombot
+kept the epoch. With `[harnesses.pi] llamacpp_slots = true`, every Pi
+request to the `llamacpp` provider carries llama-server's `id_slot`: slot 0
+for conversation turns, slot 1 for task wakes (`tick:*`), nightly work
+(`system:*`), tool-less side calls and capability delegates. The model's
+preset needs at least two slots; with `kv-unified = true` they share one
+context pool, and `no-cache-idle-slots = true` stops llama-server clearing
+the idle chat slot when the other one gets a task. A server with fewer
+slots ignores an unknown `id_slot`.
+
 ## Security boundaries
 
 The cache key follows semantic context, not a long-lived transport conversation

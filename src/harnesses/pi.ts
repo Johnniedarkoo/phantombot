@@ -172,6 +172,11 @@ export interface PiHarnessConfig {
   /** Explicit V8 old-space ceiling; never inferred from host memory. */
   maxOldSpaceMb?: number;
   /**
+   * Pin llama.cpp slots: chat turns to one slot, background calls to another
+   * (`[harnesses.pi] llamacpp_slots`). Needs a llama-server with two slots.
+   */
+  llamacppSlots?: boolean;
+  /**
    * Narration-decay replay config (issue #551). Omitted = defaults
    * (DEFAULT_REASONING_REPLAY); tests pass short windows. Present = on.
    */
@@ -679,6 +684,8 @@ export class PiHarness implements Harness {
     const childEnv = { ...withPersonaEnv(spawnEnv, req.persona, req.conversation, req.turnId, req.scratchDir) };
     if (req.streamModelStatus && this.config.mode === "native") childEnv[ENV_PI_MODEL_STATUS] = "1";
     else delete childEnv[ENV_PI_MODEL_STATUS];
+    if (this.config.llamacppSlots) childEnv[ENV_LLAMACPP_SLOT] = llamacppSlotRole(req);
+    else delete childEnv[ENV_LLAMACPP_SLOT];
     if (
       this.config.mode === "host" &&
       this.config.maxOldSpaceMb !== undefined
@@ -1172,6 +1179,22 @@ export class PiHarness implements Harness {
       await temp.cleanup();
     }
   }
+}
+
+export const ENV_LLAMACPP_SLOT = "PHANTOMBOT_LLAMACPP_SLOT";
+
+/**
+ * Which llama.cpp slot a spawn uses: "chat" for a conversation turn, so its
+ * cached prompt stays warm; "background" for task wakes, nightly work and
+ * tool-less side calls (threat judge, fact extraction), which would otherwise
+ * evict it.
+ */
+export function llamacppSlotRole(
+  req: Pick<HarnessRequest, "conversation" | "toolsMode">,
+): "chat" | "background" {
+  const c = req.conversation;
+  if (!c || req.toolsMode === "none") return "background";
+  return c.startsWith("tick:") || c.startsWith("system:") ? "background" : "chat";
 }
 
 export async function probeNodeHeapLimitMb(): Promise<number | undefined> {

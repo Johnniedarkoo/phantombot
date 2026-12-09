@@ -73,6 +73,7 @@ export function buildHarness(config: Config, id: string): Harness | undefined {
     id,
     mode: engine === "native" ? "native" : "host",
     maxOldSpaceMb: instance?.maxOldSpaceMb ?? config.harnesses.pi.maxOldSpaceMb,
+    llamacppSlots: config.harnesses.pi.llamacppSlots,
     ...(instance ? { apiKeyEnv: piInstanceSecretName(id) } : {}),
     // The Jev brain-swap router (issue #597): threaded only when the ROUTER
     // consumer is enabled; the key itself is resolved per-turn from the env.

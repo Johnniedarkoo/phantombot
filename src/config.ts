@@ -837,6 +837,12 @@ export interface Config {
        */
       maxOldSpaceMb?: number;
       /**
+       * `[harnesses.pi] llamacpp_slots`: pin chat turns and background calls
+       * to separate llama.cpp slots so background work keeps the chat's
+       * prompt cache warm. Needs a llama-server with at least two slots.
+       */
+      llamacppSlots?: boolean;
+      /**
        * Capability routing (distinct from the failover `chain`). When set, the
        * bundled Pi extension delegates vision/coding subtasks to specialist
        * models. See lib/piRouting.ts for the env-var contract. Optional: absent
@@ -1762,6 +1768,9 @@ export async function loadConfig(persona?: string): Promise<Config> {
               "max_old_space_mb",
             ]),
           ) ?? positiveInt(tomlPi.max_old_space_mb),
+        llamacppSlots:
+          asBool(harnessEnv("PHANTOMBOT_PI_LLAMACPP_SLOTS", ["pi", "llamacpp_slots"])) ??
+          asBool(tomlPi.llamacpp_slots),
       },
 
       codex: {

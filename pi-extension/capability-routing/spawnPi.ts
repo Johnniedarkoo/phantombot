@@ -386,6 +386,10 @@ export async function delegate(opts: DelegateOptions): Promise<DelegateResult> {
           CI: "true",
           DEBIAN_FRONTEND: "noninteractive",
           GIT_TERMINAL_PROMPT: "0",
+          // A delegate is side work: keep it off the chat's llama.cpp slot.
+          ...(process.env.PHANTOMBOT_LLAMACPP_SLOT
+            ? { PHANTOMBOT_LLAMACPP_SLOT: "background" }
+            : {}),
         },
         // Suppress the console window Windows opens for the delegate pi child.
         // No-op on POSIX.

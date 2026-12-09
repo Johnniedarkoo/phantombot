@@ -12,12 +12,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  llamacppSlotFromEnv,
   parseRuntimeContexts,
   parseRuntimeModelCatalog,
   registeredModelsWithRuntimeCatalog,
   registeredModelsWithRuntimeContexts,
   runtimeModelsUrl,
   type StaticProviderConfig,
+  withLlamacppSlot,
 } from "./tools.ts";
 
 const PROVIDER_ID = "vllm";
@@ -62,6 +64,12 @@ export default async function dynamicContextExtension(pi: ExtensionAPI): Promise
   // tool loop before it emits its normal completion lifecycle. Dynamic
   // context discovery remains safe here; compaction belongs at Pi's own
   // agent-loop boundary (or a pinned Pi-side fix).
+  const slot = llamacppSlotFromEnv(process.env);
+  if (slot !== undefined) {
+    pi.on("before_provider_request", (event, ctx) =>
+      withLlamacppSlot(event.payload, ctx.model?.provider, slot));
+  }
+
   const vllm = await configuredProvider(PROVIDER_ID);
   if (vllm?.baseUrl && vllm.models) {
     await refreshVllmContexts(pi, vllm);
