@@ -951,8 +951,12 @@
     return e.clientX >= r.left - m && e.clientX <= r.right + m && e.clientY >= r.top - m && e.clientY <= r.bottom + m;
   }
 
-  function listenForPause(stream) {
+  function listenForPause(stream, retried = false) {
     if (!vadCtx) return;
+    // iOS suspends (or "interrupts") the meter's AudioContext when the mic
+    // opens; it then hears only zeros. It was started in the tap, so it may
+    // be resumed now.
+    if (vadCtx.state !== "running") vadCtx.resume?.().catch(() => {});
     try {
       const src = vadCtx.createMediaStreamSource(stream);
       const analyser = vadCtx.createAnalyser();
@@ -968,15 +972,30 @@
         if (result === "silence") finishRecording("send");
         else if (result === "nospeech") finishRecording("nospeech");
         else if (result === "deadmeter") {
-          // The meter hears nothing at all (iOS after the app was in the
-          // background): keep recording and let the mic tap send it.
           vadStop?.(); vadStop = null;
-          recMode = "tap-manual";
-          clientLog("voice level meter dead", `ctx ${vadCtx?.state}, track muted ${stream.getAudioTracks()[0]?.muted}`);
+          const ctx = vadCtx;
+          // Suspended meter: resume it once and listen again.
+          if (!retried && ctx && ctx.state !== "closed") {
+            Promise.resolve(ctx.resume?.()).catch(() => {}).then(() => {
+              if (!rec || recStream !== stream || vadCtx !== ctx) return;
+              if (ctx.state === "running") {
+                clientLog("voice level meter resumed", `after ${Date.now() - recStart} ms`);
+                listenForPause(stream, true);
+              } else meterDead(stream);
+            });
+            return;
+          }
+          meterDead(stream);
         }
       }, 50);
       vadStop = () => { clearInterval(timer); try { src.disconnect(); } catch { /* gone */ } };
     } catch { /* no level meter: the mic tap still sends */ }
+  }
+
+  /** The meter hears nothing at all: keep recording; the mic tap sends it. */
+  function meterDead(stream) {
+    recMode = "tap-manual";
+    clientLog("voice level meter dead", `ctx ${vadCtx?.state}, track muted ${stream.getAudioTracks()[0]?.muted}`);
   }
 
   /** Both the press and the recorder are known: settle tap vs hold. */
