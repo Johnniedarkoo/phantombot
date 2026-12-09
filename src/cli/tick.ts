@@ -1541,7 +1541,7 @@ export function appendHygieneFooter(task: Task): string {
     `Task hygiene: this is recurring task #${task.id} ("${task.description}"), ` +
     `schedule \`${task.schedule}\`, has fired ${task.runCount} time(s) so far, no expiry set.\n` +
     `After completing the work above, briefly ask yourself: is this task still useful? ` +
-    `If not, run \`phantombot task cancel ${task.id}\` to retire it. ` +
+    `If not, run \`phantombot task cancel ${task.id} --confirm\` to retire it. ` +
     `If yes, ignore this footer and continue.`
   );
 }
@@ -1573,7 +1573,7 @@ function buildReviewPrompt(t: Task): string {
     `- STOP: deactivate the task. Briefly say why, then call ` +
     `\`phantombot notify --message "..."\` to tell the user.\n` +
     `- MODIFY: call \`phantombot notify\` to propose a change to the user. ` +
-    `If they confirm, run \`phantombot task cancel ${t.id}\` then \`phantombot task add\` with the new shape.\n`
+    `If they confirm, run \`phantombot task cancel ${t.id} --confirm\` then \`phantombot task add\` with the new shape.\n`
   );
 }
 

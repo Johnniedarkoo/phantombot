@@ -319,6 +319,22 @@ describe("runTaskSkip", () => {
   });
 });
 
+describe("runTaskCancel guard", () => {
+  test("a recurring task that has run needs --confirm; skip is offered", async () => {
+    await runTaskAdd({
+      config, store, schedule: "0 18 * * *", prompt: "nudge", description: "evening nudge",
+      out: new CaptureStream(), err: new CaptureStream(),
+    });
+    store.recordRun(1);
+    const err = new CaptureStream();
+    expect(await runTaskCancel({ config, store, id: 1, err })).toBe(3);
+    expect(err.text).toContain("phantombot task skip 1");
+    expect(store.get(1)!.active).toBe(true);
+    expect(await runTaskCancel({ config, store, id: 1, confirm: true, out: new CaptureStream() })).toBe(0);
+    expect(store.get(1)!.active).toBe(false);
+  });
+});
+
 describe("runTaskShow + runTaskCancel", () => {
   test("show reveals full detail; cancel deactivates", async () => {
     await runTaskAdd({

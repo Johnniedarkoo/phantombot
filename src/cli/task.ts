@@ -438,6 +438,8 @@ export async function runTaskShow(input: RunTaskShowInput): Promise<number> {
 
 export interface RunTaskCancelInput {
   id: number;
+  /** Required to cancel a recurring task that has already run. */
+  confirm?: boolean;
   config?: Config;
   store?: TaskStore;
   out?: WriteSink;
@@ -454,6 +456,18 @@ export async function runTaskCancel(
   const config = input.config ?? (await loadConfig());
   const store = input.store ?? (await openTaskStore(config.memoryDbPath));
   try {
+    const t = store.get(input.id);
+    // Cancelling is permanent. A recurring task that has run is an
+    // established routine: make the caller say so, and offer skip instead.
+    if (t?.active && !t.oneOff && t.runCount > 0 && !input.confirm) {
+      err.write(
+        `task ${t.id} "${t.description}" is a recurring task that has run ${t.runCount} ` +
+          `time${t.runCount === 1 ? "" : "s"} (schedule ${t.schedule}). Cancelling ends it for good.\n` +
+          `  To drop only the next run(s): phantombot task skip ${t.id} [--count N]\n` +
+          `  To end it permanently (ask the user first): phantombot task cancel ${t.id} --confirm\n`,
+      );
+      return 3;
+    }
     const ok = store.cancel(input.id);
     if (!ok) {
       err.write(`task ${input.id} not found (or already inactive)\n`);
@@ -781,9 +795,14 @@ export default defineCommand({
       meta: { name: "cancel", description: "Deactivate a task by id, permanently. To skip one run, use skip." },
       args: {
         id: { type: "positional", required: true, description: "Task id." },
+        confirm: {
+          type: "boolean",
+          required: false,
+          description: "Required for a recurring task that has already run: cancelling ends it for good.",
+        },
       },
       async run({ args }) {
-        process.exitCode = await runTaskCancel({ id: Number(args.id) });
+        process.exitCode = await runTaskCancel({ id: Number(args.id), confirm: args.confirm === true });
       },
     }),
     skip: defineCommand({
