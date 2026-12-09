@@ -126,7 +126,7 @@
    * language it handles, the next few sentences are fetched ahead while the
    * current one plays; a failed fetch is spoken by the device voice instead.
    */
-  function createSpeaker({ synth, Utterance, fallbackLang = "en", chosenVoice = () => undefined, remote = null, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  function createSpeaker({ synth, Utterance, fallbackLang = "en", chosenVoice = () => undefined, remote = null, setTimer = setTimeout, clearTimer = clearTimeout, onFinished = null }) {
     let turnId = null, raw = "", spoken = 0, lang, hint = "", queue = [], speaking = null, silenced = false;
     // While paused (app in the background) text keeps queueing; resume() goes
     // on from the sentence that was interrupted. `playing` is that sentence.
@@ -136,6 +136,13 @@
     // call begins; `dropped` is the last narration, read after all if the
     // reply ends without any text after its tools.
     let segStart = 0, dropped = [];
+    // `onFinished(turnId)` fires once when the whole reply has been read.
+    let finalSeen = false, finishedFired = false;
+    function maybeFinished() {
+      if (!finalSeen || finishedFired || silenced || paused || speaking || queue.length) return;
+      finishedFired = true;
+      try { onFinished?.(turnId); } catch { /* listener's problem */ }
+    }
     let watchdog;
 
     function voiceFor(l) { return pickVoice(synth.getVoices ? synth.getVoices() : [], l, chosenVoice(l)); }
@@ -143,7 +150,8 @@
     const PREFETCH = 3;
 
     function pump() {
-      if (paused || speaking || !queue.length || !lang) return;
+      if (!queue.length) { maybeFinished(); return; }
+      if (paused || speaking || !lang) return;
       if (remote && remote.handles(lang)) return pumpRemote();
       speakLocal(queue.shift().text);
     }
@@ -216,6 +224,7 @@
         this.stop();
         turnId = id; hint = userText || ""; raw = alreadyShown; spoken = alreadyShown.length;
         silenced = false; lang = undefined; segStart = spoken; dropped = [];
+        finalSeen = false; finishedFired = false;
       },
       /** A tool call started: drop what the reply said so far but hasn't read. */
       tool(id) {
@@ -239,7 +248,7 @@
         if (final && dropped.length && !raw.slice(segStart).trim()) {
           queue.push(...dropped.map((text) => ({ text })));
         }
-        if (final) dropped = [];
+        if (final) { dropped = []; finalSeen = true; }
         decide(final);
         pump();
       },

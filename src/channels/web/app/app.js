@@ -195,7 +195,7 @@
   const speech = (() => {
     const btn = $("speak");
     const synth = window.speechSynthesis;
-    const noop = { begin() {}, update() {}, tool() {}, stop() {}, say() {}, turnId: null, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
+    const noop = { on: false, enable() {}, begin() {}, update() {}, tool() {}, stop() {}, say() {}, turnId: null, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
     const chosenVoice = (lang) => { try { return localStorage.getItem(`voice.${lang}`) || undefined; } catch { return undefined; } };
     // The persona's own voice, synthesized on the server (English only). It
@@ -258,6 +258,7 @@
       fallbackLang: /^nl/i.test(navigator.language) ? "nl" : "en",
       chosenVoice,
       remote,
+      onFinished: (id) => document.dispatchEvent(new CustomEvent("pb:spoken", { detail: id })),
     });
     let on = false, unlocked = false;
     try { on = localStorage.getItem("speak") === "true"; } catch { /* storage unavailable */ }
@@ -295,6 +296,14 @@
       }
     });
     return {
+      get on() { return on; },
+      /** Turn read-aloud on (hands-free needs it); inside a gesture. */
+      enable: () => {
+        if (on) return;
+        on = true;
+        try { localStorage.setItem("speak", "true"); } catch { /* storage unavailable */ }
+        unlocked = false; unlock(); show();
+      },
       begin: (id, userText, shown) => {
         if (!on) { speaker.stop(); return; }
         // Speaker, not earpiece, for either voice; not while recording.
@@ -933,6 +942,40 @@
   let recAction = null;   // "send" | "cancel" | "nospeech" once the recording is ending
   let recStream = null, vadCtx = null, vadStop = null;
 
+  // Hands-free: after a reply has been read aloud, the mic opens by itself
+  // in tap mode, so a pause sends. Hearing nothing, or a discarded
+  // recording, switches it off.
+  const hfBtn = $("handsfree");
+  const HF_KEY = "phantombot.web.handsfree";
+  let handsFree = false, recHandsFree = false;
+  try { handsFree = localStorage.getItem(HF_KEY) === "true"; } catch { /* storage unavailable */ }
+  function setHandsFree(v, note) {
+    handsFree = v;
+    try { localStorage.setItem(HF_KEY, String(v)); } catch { /* storage unavailable */ }
+    hfBtn.setAttribute("aria-pressed", String(v));
+    const label = v ? "Hands-free conversation is on" : "Hands-free conversation";
+    hfBtn.setAttribute("aria-label", label); hfBtn.title = label;
+    if (note) toast(note);
+  }
+  hfBtn.addEventListener("click", () => {
+    if (!handsFree) {
+      speech.enable();
+      setHandsFree(true, "Hands-free on: after each spoken reply the mic opens. Stay quiet to stop.");
+    } else setHandsFree(false, "Hands-free off.");
+  });
+  document.addEventListener("pb:spoken", (e) => {
+    const id = String(e.detail || "");
+    if (!handsFree || rec || busy || document.hidden || id.startsWith("say-")) return;
+    setTimeout(() => {
+      if (!handsFree || rec || busy || document.hidden) return;
+      closeMeter();
+      if (AudioCtx) { try { vadCtx = new AudioCtx(); vadCtx.resume?.().catch(() => {}); } catch { /* no meter */ } }
+      recRetried = false; press = null;
+      recHandsFree = true;
+      startRecording("tap");
+    }, 300);
+  });
+
   function closeMeter() {
     vadStop?.(); vadStop = null;
     try { vadCtx?.close(); } catch { /* already closed */ }
@@ -1083,8 +1126,14 @@
         endRecordingUi();
         const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
         rec = null; chunks = []; recStream = null; recAction = null; recMode = null; press = null;
-        if (action === "cancel") { setActivity(""); toast("Recording discarded."); return; }
-        if (action === "nospeech") { setActivity(""); toast("Didn't hear anything."); return; }
+        const fromHandsFree = recHandsFree; recHandsFree = false;
+        if (action === "cancel") { setActivity(""); if (fromHandsFree) setHandsFree(false); toast("Recording discarded."); return; }
+        if (action === "nospeech") {
+          setActivity("");
+          if (fromHandsFree) setHandsFree(false, "Didn't hear anything, so hands-free is off.");
+          else toast("Didn't hear anything.");
+          return;
+        }
         if (blob.size < 1000) { setActivity(""); return; }
         await uploadRecording(blob);
       };
@@ -1161,6 +1210,8 @@
     $("persona").textContent = info.persona || "PhantomBot";
     document.title = info.persona || "PhantomBot";
     micBtn.hidden = !info.voice || !window.MediaRecorder;
+    hfBtn.hidden = micBtn.hidden || !(window.speechSynthesis || info.speech);
+    setHandsFree(handsFree && !hfBtn.hidden);
     speech.setServerVoice(info.speech);
     connect();
     if ("serviceWorker" in navigator) {

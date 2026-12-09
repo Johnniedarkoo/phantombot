@@ -253,6 +253,34 @@ describe("createSpeaker", () => {
     expect(f.spoken.map((u: any) => u.text)).toEqual(["Drive safe and enjoy the quiet evening at home."]);
   });
 
+  test("onFinished fires once, after the last sentence of the final reply", () => {
+    const f = fakeSynth();
+    const finished: string[] = [];
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer, fallbackLang: "en", onFinished: (id: string) => finished.push(id) });
+    sp.begin("t1", "hi");
+    sp.update("t1", "This is the first sentence of the answer. And here is the second one. ");
+    f.spoken[0].onend();
+    expect(finished).toEqual([]); // not final yet
+    sp.update("t1", "This is the first sentence of the answer. And here is the second one. Done now.", true);
+    f.spoken[1].onend();
+    expect(finished).toEqual([]);
+    f.spoken[2].onend();
+    expect(finished).toEqual(["t1"]);
+    sp.update("t1", "This is the first sentence of the answer. And here is the second one. Done now.", true);
+    expect(finished).toEqual(["t1"]);
+  });
+
+  test("a stopped reply does not report finished", () => {
+    const f = fakeSynth();
+    const finished: string[] = [];
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer, fallbackLang: "en", onFinished: (id: string) => finished.push(id) });
+    sp.begin("t1", "hi");
+    sp.update("t1", "This is the first sentence of the answer, long enough to start.", true);
+    sp.stop();
+    f.spoken[0]?.onend?.();
+    expect(finished).toEqual([]);
+  });
+
   test("pause keeps the place and resume goes on from the interrupted sentence", () => {
     const f = fakeSynth();
     const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });
