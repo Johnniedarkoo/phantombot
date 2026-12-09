@@ -585,6 +585,25 @@ export class TaskStore {
     }
   }
 
+  /**
+   * Skip the next `count` runs of an ACTIVE recurring task and keep it
+   * active: "not tonight" without cancelling it for good. Returns the new
+   * next run, or undefined for a missing, inactive or one-off task.
+   */
+  skip(id: number, count = 1): Date | undefined {
+    const t = this.get(id);
+    if (!t || !t.active || t.oneOff || !t.schedule) return undefined;
+    let next = t.nextRunAt;
+    for (let i = 0; i < Math.max(1, Math.floor(count)); i++) {
+      next = nextFire(t.schedule, next);
+    }
+    if (t.expiresAt && next.getTime() > t.expiresAt.getTime()) return undefined;
+    this.db
+      .prepare("UPDATE tasks SET next_run_at = ? WHERE id = ? AND active = 1")
+      .run(next.toISOString(), id);
+    return next;
+  }
+
   cancel(id: number): boolean {
     const r = this.db
       .prepare("UPDATE tasks SET active = 0 WHERE id = ?")
