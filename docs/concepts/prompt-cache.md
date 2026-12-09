@@ -9,6 +9,7 @@ benefit.
 [prompt_cache]
 enabled = false
 max_epoch_bytes = 80000
+persist = false
 ```
 
 Hosted-provider users should normally leave it disabled: hosted APIs manage
@@ -19,6 +20,21 @@ An epoch begins from canonical history and appends completed
 context/user/assistant triples. It rebases when the byte budget is reached or
 when history is reconstructed. Epoch state is disposable and is never a source
 of durable truth.
+
+## Persisted epochs
+
+By default epoch state lives in process memory, so a daemon restart or a
+scheduled-task wake (a fresh process each time) starts a new epoch. The new
+prompt renders earlier turns without their original turn context, so even
+though the backend still holds the old prefix, the whole prompt is processed
+again.
+
+`persist = true` (or `PHANTOMBOT_PROMPT_CACHE_PERSIST=1`) writes each epoch to
+`$XDG_DATA_HOME/phantombot/prompt-cache/` after every completed turn. A process
+without in-memory state reads it back and continues the same prefix. The file
+is still disposable: it is checked against canonical history like in-memory
+state, an unreadable or stale file just starts a new epoch, and invalidation
+(threat hold, trust or security change) deletes it.
 
 ## Out-of-band notifications
 

@@ -681,6 +681,11 @@ export interface PromptCacheSettings {
   enabled: boolean;
   /** Maximum rendered UTF-8 bytes retained in one disposable epoch. */
   maxEpochBytes: number;
+  /**
+   * Keep epoch state on disk so a restarted daemon, or a fresh scheduled-wake
+   * process, continues the same prompt prefix instead of rebuilding it.
+   */
+  persist?: boolean;
 }
 
 export const DEFAULT_PROMPT_CACHE: PromptCacheSettings = {
@@ -3306,6 +3311,10 @@ function buildPromptCacheConfig(
       asBool(toml.enabled) ??
       DEFAULT_PROMPT_CACHE.enabled,
     maxEpochBytes,
+    persist:
+      asBool(process.env.PHANTOMBOT_PROMPT_CACHE_PERSIST) ??
+      asBool(toml.persist) ??
+      false,
   };
 }
 

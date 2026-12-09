@@ -1,6 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-import type { PromptCacheSettings } from "../config.ts";
+import { xdgDataHome, type PromptCacheSettings } from "../config.ts";
 import type { HistoryTurn } from "../harnesses/types.ts";
 import {
   renderConversationPayload,
@@ -122,6 +124,11 @@ export class PromptCacheEpochManager {
   private readonly states = new Map<string, EpochState>();
   /** The current persona for each conversation served by this process. */
   private readonly activePersonas = new Map<string, string>();
+  /** Disk location of each state that should outlive this process. */
+  private readonly persistPaths = new Map<string, string>();
+  /** Overridable for tests; defaults to the PhantomBot data directory. */
+  persistDir: () => string = () =>
+    join(xdgDataHome(), "phantombot", "prompt-cache");
 
   /**
    * Observe persona lifecycle independently of cache eligibility. A persona
@@ -155,6 +162,15 @@ export class PromptCacheEpochManager {
     const trusted = input.trusted === true;
     const securityFingerprint =
       input.securityFingerprint ?? (trusted ? "trusted" : "untrusted");
+    if (input.settings.persist) {
+      this.persistPaths.set(key, this.statePath(key));
+      if (!this.states.has(key)) {
+        const loaded = this.loadState(key, input.persona, input.conversation);
+        if (loaded) this.states.set(key, loaded);
+      }
+    } else {
+      this.persistPaths.delete(key);
+    }
     let state = this.states.get(key);
     let rebased = false;
     let reason: PromptCacheReason | undefined;
@@ -362,7 +378,7 @@ export class PromptCacheEpochManager {
       }
 
       if (!plan.retainEpoch) {
-        this.states.delete(state.key);
+        this.forget(state.key);
         return;
       }
 
@@ -378,6 +394,7 @@ export class PromptCacheEpochManager {
         { role: "user", text: plan.userMessage },
         { role: "assistant", text: assistantMessage },
       );
+      this.saveState(state);
     } catch (error) {
       this.states.delete(state.key);
       throw error;
@@ -410,7 +427,7 @@ export class PromptCacheEpochManager {
 
   /** Discard disposable state after any cache bookkeeping failure. */
   discard(persona: string, conversation: string): void {
-    this.states.delete(cacheKey(persona, conversation));
+    this.forget(cacheKey(persona, conversation));
   }
 
   /**
@@ -425,7 +442,7 @@ export class PromptCacheEpochManager {
     reason: "trust_changed" | "persona_changed" | "threat_hold" | "security_changed",
   ): void {
     if (!input.settings.enabled) return;
-    this.states.delete(cacheKey(input.persona, input.conversation));
+    this.forget(cacheKey(input.persona, input.conversation));
     log.info("prompt_cache.epoch", {
       event: "invalidate",
       persona: input.persona,
@@ -438,6 +455,63 @@ export class PromptCacheEpochManager {
   clear(): void {
     this.states.clear();
     this.activePersonas.clear();
+    this.persistPaths.clear();
+  }
+
+  private statePath(key: string): string {
+    const name = createHash("sha256").update(key, "utf8").digest("hex");
+    return join(this.persistDir(), `${name.slice(0, 32)}.json`);
+  }
+
+  /**
+   * Read a state another process (or an earlier run of this one) saved.
+   * Anything unreadable or inconsistent is ignored; the turn then starts a
+   * fresh epoch exactly as it would without persistence.
+   */
+  private loadState(
+    key: string,
+    persona: string,
+    conversation: string,
+  ): EpochState | undefined {
+    const path = this.persistPaths.get(key);
+    if (!path) return undefined;
+    try {
+      const value = { ...JSON.parse(readFileSync(path, "utf8")), active: false };
+      return isValidEpochState(value, key, persona, conversation)
+        ? value
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Best effort: a failed write only costs the next process a rebuild. */
+  private saveState(state: EpochState): void {
+    const path = this.persistPaths.get(state.key);
+    if (!path) return;
+    try {
+      mkdirSync(this.persistDir(), { recursive: true, mode: 0o700 });
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ ...state, active: false }), {
+        mode: 0o600,
+      });
+      renameSync(tmp, path);
+    } catch (error) {
+      log.debug("prompt_cache.persist: write failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private forget(key: string): void {
+    this.states.delete(key);
+    const path = this.persistPaths.get(key);
+    if (!path) return;
+    try {
+      rmSync(path, { force: true });
+    } catch {
+      // A stale file is caught by validation against canonical history.
+    }
   }
 
   private logTelemetry(
