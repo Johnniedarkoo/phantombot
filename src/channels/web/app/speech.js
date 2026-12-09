@@ -128,6 +128,9 @@
    */
   function createSpeaker({ synth, Utterance, fallbackLang = "en", chosenVoice = () => undefined, remote = null, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let turnId = null, raw = "", spoken = 0, lang, hint = "", queue = [], speaking = null, silenced = false;
+    // While paused (app in the background) text keeps queueing; resume() goes
+    // on from the sentence that was interrupted. `playing` is that sentence.
+    let paused = false, playing = null;
     let watchdog;
 
     function voiceFor(l) { return pickVoice(synth.getVoices ? synth.getVoices() : [], l, chosenVoice(l)); }
@@ -135,7 +138,7 @@
     const PREFETCH = 3;
 
     function pump() {
-      if (speaking || !queue.length || !lang) return;
+      if (paused || speaking || !queue.length || !lang) return;
       if (remote && remote.handles(lang)) return pumpRemote();
       speakLocal(queue.shift().text);
     }
@@ -150,7 +153,7 @@
       prefetch();
       const item = queue.shift();
       const token = { remote: true };
-      speaking = token;
+      speaking = token; playing = item;
       prefetch();
       const finish = () => { if (speaking === token) { speaking = null; pump(); } };
       item.audio.then((audio) => {
@@ -165,6 +168,7 @@
     }
 
     function speakLocal(text) {
+      playing = { text };
       const u = new Utterance(text);
       u.lang = lang === "nl" ? "nl-NL" : "en-US";
       const voice = voiceFor(lang);
@@ -216,16 +220,34 @@
         decide(final);
         pump();
       },
+      /** The app went to the background: stop the sound, keep the place. */
+      pause() {
+        if (paused) return;
+        paused = true;
+        if (speaking && playing) queue.unshift(playing);
+        playing = null;
+        clearTimer(watchdog);
+        speaking = null;
+        try { synth.cancel(); } catch { /* ignore */ }
+        try { remote?.stop(); } catch { /* ignore */ }
+      },
+      /** Back in the foreground: go on from where pause() stopped. */
+      resume() {
+        if (!paused) return;
+        paused = false;
+        if (!silenced) pump();
+      },
       /** Stop talking and stay quiet for the rest of this reply. */
       stop() {
         silenced = true;
-        queue = [];
+        queue = []; playing = null;
         clearTimer(watchdog);
         speaking = null;
         try { synth.cancel(); } catch { /* ignore */ }
         try { remote?.stop(); } catch { /* ignore */ }
       },
       get speaking() { return !!speaking; },
+      get turnId() { return turnId; },
       get lang() { return lang; },
     };
   }

@@ -195,7 +195,7 @@
   const speech = (() => {
     const btn = $("speak");
     const synth = window.speechSynthesis;
-    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
+    const noop = { begin() {}, update() {}, stop() {}, say() {}, turnId: null, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
     const chosenVoice = (lang) => { try { return localStorage.getItem(`voice.${lang}`) || undefined; } catch { return undefined; } };
     // The persona's own voice, synthesized on the server (English only). It
@@ -282,10 +282,17 @@
     }
     // Voices load late on some browsers; asking early starts the load.
     synth.getVoices?.();
-    // iOS keeps talking into a backgrounded PWA or stops at random: be explicit.
+    // iOS keeps talking into a backgrounded PWA or stops at random: pause on
+    // leaving, and go on from the interrupted sentence on coming back.
     document.addEventListener("visibilitychange", () => {
-      // Unlock again on the next tap: iOS may suspend the player meanwhile.
-      if (document.hidden) { speaker.stop(); unlocked = false; playerUnlocked = false; }
+      if (document.hidden) {
+        speaker.pause();
+        // Unlock again on the next tap: iOS may suspend the player meanwhile.
+        unlocked = false; playerUnlocked = false;
+      } else if (on) {
+        if (!rec) setAudioSession("playback");
+        speaker.resume();
+      }
     });
     return {
       begin: (id, userText, shown) => {
@@ -296,6 +303,18 @@
       },
       update: (id, text, final) => { if (on) speaker.update(id, text, final); },
       stop: () => speaker.stop(),
+      /** The turn the speaker is reading, if any. */
+      get turnId() { return speaker.turnId; },
+      /** Read one message aloud now (the ▶ button), read-aloud on or off. */
+      say: (text) => {
+        if (!unlocked) { speaker.unlock(); unlocked = true; }
+        unlockAudio();
+        if (!rec) setAudioSession("playback");
+        const id = `say-${Date.now()}`;
+        speaker.begin(id, "", "");
+        speaker.update(id, text, true);
+        return id;
+      },
       unlockIfOn: () => {
         if (!on) return Promise.resolve();
         speaker.unlock(); unlocked = true;
@@ -375,9 +394,18 @@
     el.className = "msg assistant";
     el.innerHTML = `<details class="fold thinking" hidden><summary>Thinking</summary><div class="inner"></div></details>` +
       `<details class="fold tools" hidden><summary>Tools</summary><div class="inner"><ol></ol></div></details>` +
-      `<div class="body"></div><div class="time"></div>`;
+      `<div class="body"></div><div class="meta"><span class="time"></span>` +
+      `<button type="button" class="say" aria-label="Read this reply aloud" title="Read aloud">▶</button></div>`;
     el.querySelector(".body").innerHTML = md(text);
     el.querySelector(".time").textContent = fmtTime(at);
+    const say = el.querySelector(".say");
+    say.hidden = !window.speechSynthesis && !window.Audio;
+    say.addEventListener("click", () => {
+      const reply = current?.el === el ? current.text : (el.dataset.text ?? "");
+      if (say.dataset.id && speech.turnId === say.dataset.id) { speech.stop(); delete say.dataset.id; return; }
+      if (reply.trim()) say.dataset.id = speech.say(reply);
+    });
+    el.dataset.text = text;
     const thinking = el.querySelector(".thinking");
     function followOnFirstOpen() {
       if (!thinking.open) return;
@@ -533,10 +561,11 @@
     const el = current.el;
     el.querySelector(".body").classList.remove("cursor");
     el.querySelector(".time").textContent = fmtTime(endedAt ?? Date.now());
+    el.dataset.text = current.text;
     if (error) {
       const e = document.createElement("div");
       e.className = "error"; e.textContent = "⚠️ " + error;
-      el.insertBefore(e, el.querySelector(".time"));
+      el.insertBefore(e, el.querySelector(".meta"));
     }
     // Done can arrive in the same frame as the last thinking and tool events.
     renderTurn(current);
@@ -556,6 +585,7 @@
     }
     current.text = t.text; current.thinking = t.thinking;
     current.tools = t.tools.map((x) => ({ title: x.title, ms: x.ms }));
+    speech.update(current.turnId, current.text); // text that streamed while away
     setActivity(t.status || "Working…");
     paint();
   }
@@ -590,8 +620,14 @@
       if (messages) {
         // A fast turn can already be in history by the time the query runs.
         const liveSince = turn?.at ?? queued.find(({ type }) => type === "turn.start")?.data.at;
+        const missed = current && current.turnId !== turn?.turnId ? current : null;
         renderHistory(liveSince === undefined ? messages : messages.filter((m) => m.at < liveSince));
         current = null;
+        // The reply being read finished while the app was away: read the rest.
+        if (missed && speech.turnId === missed.turnId) {
+          const reply = messages.find((m) => m.role === "assistant" && m.at >= missed.at);
+          if (reply) speech.update(missed.turnId, reply.text, true);
+        }
       }
       applySnapshot(turn);
       for (const { apply, data } of queued) apply(data);
@@ -989,7 +1025,10 @@
     }
   }
 
-  async function startRecording() {
+  let recRetried = false;
+
+  /** `retryMode` restarts a recording iOS cut off, keeping tap/hold as it was. */
+  async function startRecording(retryMode) {
     speech.stop();
     setAudioSession("auto");
     try {
@@ -998,14 +1037,30 @@
       const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/ogg;codecs=opus"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
       rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
       recStream = stream;
-      chunks = []; recCancelled = false; recStart = Date.now(); recAction = null; recMode = null;
+      chunks = []; recCancelled = false; recStart = Date.now(); recAction = null; recMode = retryMode ?? null;
       rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      // iOS sometimes ends the microphone right after it opened (just after
+      // read-aloud played): restart once instead of failing the tap.
+      const track = stream.getAudioTracks()[0];
+      if (track) track.onended = () => { if (rec && !recAction && Date.now() - recStart < 2500) finishRecording("restart"); };
       rec.onstop = async () => {
+        const action = recAction;
+        const unexpected = action === null || action === "restart";
+        if (unexpected && !recRetried && Date.now() - recStart < 2500) {
+          recRetried = true;
+          clientLog("voice recording cut off at start", `after ${Date.now() - recStart} ms; restarting`);
+          const mode = recMode;
+          stream.getTracks().forEach((t) => t.stop());
+          vadStop?.(); vadStop = null; // keep the meter's AudioContext: it was made in the tap
+          clearInterval(recTimer); recTimer = null;
+          rec = null; chunks = []; recStream = null; recAction = null;
+          startRecording(mode);
+          return;
+        }
         closeMeter();
         stream.getTracks().forEach((t) => t.stop());
         endRecordingUi();
         const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-        const action = recAction;
         rec = null; chunks = []; recStream = null; recAction = null; recMode = null; press = null;
         if (action === "cancel") { setActivity(""); toast("Recording discarded."); return; }
         if (action === "nospeech") { setActivity(""); toast("Didn't hear anything."); return; }
@@ -1030,6 +1085,7 @@
       };
       tick();
       recTimer = setInterval(tick, 250);
+      if (retryMode === "tap") listenForPause(stream);
       decidePress();
     } catch (err) {
       endRecordingUi(); rec = null; press = null;
@@ -1039,10 +1095,15 @@
 
   micBtn.addEventListener("pointerdown", async (e) => {
     e.preventDefault();
+    if (rec) { speech.unlockIfOn(); finishRecording("send"); return; } // second tap: send now
+    // Leave playback mode first: opening the mic while iOS is still in it
+    // (right after a reply was read aloud) ends the recording at once.
+    speech.stop();
+    setAudioSession("auto");
+    recRetried = false;
     // A gesture: unlock read-aloud for the reply to this message. Let it finish
     // before the mic opens; starting a recording cancels a pending play on iOS.
     const unlocked = speech.unlockIfOn();
-    if (rec) { finishRecording("send"); return; } // second tap: send now
     try { micBtn.setPointerCapture(e.pointerId); } catch { /* not supported */ }
     // iOS only starts an AudioContext inside a gesture; the pause detector needs one.
     // A fresh one per recording: iOS suspends a kept one in the background.

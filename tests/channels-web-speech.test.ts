@@ -221,6 +221,24 @@ describe("createSpeaker", () => {
     expect(g.spoken[0].lang).toBe("nl-NL");
   });
 
+  test("pause keeps the place and resume goes on from the interrupted sentence", () => {
+    const f = fakeSynth();
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "hi");
+    sp.update("t1", "This is the first sentence of the answer. And here is the second one. ");
+    expect(f.spoken.map((u: any) => u.text)).toEqual(["This is the first sentence of the answer."]);
+    sp.pause();
+    f.spoken[0].onend(); // the cancelled utterance reports its end late
+    sp.update("t1", "This is the first sentence of the answer. And here is the second one. A third arrives while away.", true);
+    expect(f.spoken.length).toBe(1);
+    sp.resume();
+    expect(f.spoken[1].text).toBe("This is the first sentence of the answer.");
+    f.spoken[1].onend();
+    expect(f.spoken[2].text).toBe("And here is the second one.");
+    f.spoken[2].onend();
+    expect(f.spoken[3].text).toBe("A third arrives while away.");
+  });
+
   test("updates for another turn are ignored", () => {
     const f = fakeSynth();
     const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });
