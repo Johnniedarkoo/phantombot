@@ -36,6 +36,12 @@ rebase they are ordinary history again. A notification is not a trust change:
 it is the persona's own output, and the turn's trust is still the trust of the
 message the user sends.
 
+The same applies to per-turn notices: background-turn digests, other turns in
+flight, and workspaces they hold. With caching on they go into the turn context
+instead of the system prompt. A digest is shown once, so in the system prompt
+it would change the prompt twice, once when it appears and once when it is
+gone, and rebase the epoch both times.
+
 ## Security boundaries
 
 The cache key follows semantic context, not a long-lived transport conversation

@@ -735,6 +735,13 @@ async function* runTurnBody(
   //      #548 made it unconditional: the classifier it replaced went
   //      silent on exactly the languages that drifted most.
   const overlays: string[] = [];
+  // Notices that differ from turn to turn (siblings in flight, workspace
+  // claims, background digests). In the cache-friendly layout they go into
+  // the turn context, not the system prompt: a digest shown once and then
+  // dropped would otherwise change the system prompt twice and rebuild the
+  // whole prompt-cache epoch both times.
+  const turnNotices: string[] = [];
+  const noticeSink = cacheFriendly ? turnNotices : overlays;
   if (input.systemPromptSuffix) overlays.push(input.systemPromptSuffix);
 
   // 1b. Plan-then-confirm + answer-length discipline. Channel-agnostic on
@@ -763,7 +770,7 @@ async function* runTurnBody(
   const siblings = siblingTurns(input.persona, turnId);
   const notice = siblingNotice(siblings);
   if (notice) {
-    overlays.push(notice);
+    noticeSink.push(notice);
     log.info("turn: sibling turn in flight", {
       persona: input.persona,
       conversation: input.conversation,
@@ -783,7 +790,7 @@ async function* runTurnBody(
     );
     const lockNotice = workspaceLockNotice(heldElsewhere);
     if (lockNotice) {
-      overlays.push(lockNotice);
+      noticeSink.push(lockNotice);
       log.info("turn: workspaces held by sibling", {
         persona: input.persona,
         workspaces: heldElsewhere.map((lock) => lock.workspace),
@@ -822,7 +829,7 @@ async function* runTurnBody(
     digests.length - shownDigests.length,
   );
   if (digestBlock) {
-    overlays.push(digestBlock);
+    noticeSink.push(digestBlock);
     log.info("turn: delivering background digests", {
       persona: input.persona,
       pending: digests.length,
@@ -835,6 +842,11 @@ async function* runTurnBody(
     overlays.length > 0
       ? baseSystemPrompt + "\n\n" + overlays.join("\n\n")
       : baseSystemPrompt;
+  if (turnNotices.length > 0) {
+    turnContext = [...turnNotices, ...(turnContext ? [turnContext] : [])].join(
+      "\n\n",
+    );
+  }
 
   const promptCacheInput = {
     settings: input.promptCache ?? DEFAULT_PROMPT_CACHE,
@@ -883,10 +895,14 @@ async function* runTurnBody(
         scratch?.notice,
       );
       turnContext = undefined;
-      systemPrompt =
-        overlays.length > 0
-          ? baseSystemPrompt + "\n\n" + overlays.join("\n\n")
-          : baseSystemPrompt;
+      // Put the per-turn notices back where the feature-off path has them:
+      // before the reply-language rule, which always stays last.
+      const fallbackOverlays = [
+        ...overlays.slice(0, -1),
+        ...turnNotices,
+        ...overlays.slice(-1),
+      ];
+      systemPrompt = baseSystemPrompt + "\n\n" + fallbackOverlays.join("\n\n");
     }
   }
   // The epoch may fold out-of-band notification turns into the context.
