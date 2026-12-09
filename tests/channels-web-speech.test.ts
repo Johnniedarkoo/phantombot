@@ -231,6 +231,28 @@ describe("createSpeaker", () => {
     expect(f.spoken[0].lang).toMatch(/^en/);
   });
 
+  test("text before a tool call is not read; the answer after it is", () => {
+    const f = fakeSynth();
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer, fallbackLang: "en" });
+    sp.begin("t1", "hi");
+    sp.update("t1", "Let me check the task list for you now. ");
+    sp.tool("t1");
+    sp.update("t1", "Let me check the task list for you now. Both reminders are still set for tonight, so you are all good.", true);
+    const said = f.spoken.map((u: any) => u.text);
+    expect(said).not.toContain("Let me check the task list for you now.");
+    expect(said[said.length - 1]).toBe("Both reminders are still set for tonight, so you are all good.");
+  });
+
+  test("an answer given before the tools is read when nothing follows them", () => {
+    const f = fakeSynth();
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer, fallbackLang: "en" });
+    sp.begin("t1", "hi");
+    sp.update("t1", "Drive safe and enjoy the quiet evening at home. ");
+    sp.tool("t1");
+    sp.update("t1", "Drive safe and enjoy the quiet evening at home. ", true);
+    expect(f.spoken.map((u: any) => u.text)).toEqual(["Drive safe and enjoy the quiet evening at home."]);
+  });
+
   test("pause keeps the place and resume goes on from the interrupted sentence", () => {
     const f = fakeSynth();
     const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer });

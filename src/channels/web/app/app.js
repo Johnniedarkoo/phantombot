@@ -195,7 +195,7 @@
   const speech = (() => {
     const btn = $("speak");
     const synth = window.speechSynthesis;
-    const noop = { begin() {}, update() {}, stop() {}, say() {}, turnId: null, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
+    const noop = { begin() {}, update() {}, tool() {}, stop() {}, say() {}, turnId: null, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
     const chosenVoice = (lang) => { try { return localStorage.getItem(`voice.${lang}`) || undefined; } catch { return undefined; } };
     // The persona's own voice, synthesized on the server (English only). It
@@ -302,6 +302,7 @@
         speaker.begin(id, userText, shown);
       },
       update: (id, text, final) => { if (on) speaker.update(id, text, final); },
+      tool: (id) => { if (on) speaker.tool(id); },
       stop: () => speaker.stop(),
       /** The turn the speaker is reading, if any. */
       get turnId() { return speaker.turnId; },
@@ -645,6 +646,7 @@
     on("tool", (d) => {
       if (!current || d.turnId !== current.turnId) return;
       current.tools[d.index] = { title: d.title }; paint();
+      speech.tool(current.turnId); // text before a tool call is narration: don't read it
     });
     on("tool.done", (d) => {
       if (!current || d.turnId !== current.turnId) return;

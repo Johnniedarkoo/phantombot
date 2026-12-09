@@ -131,6 +131,11 @@
     // While paused (app in the background) text keeps queueing; resume() goes
     // on from the sentence that was interrupted. `playing` is that sentence.
     let paused = false, playing = null;
+    // Text written before a tool call is narration ("Let me check…"): it is
+    // dropped, not read. `segStart` is where the text after the last tool
+    // call begins; `dropped` is the last narration, read after all if the
+    // reply ends without any text after its tools.
+    let segStart = 0, dropped = [];
     let watchdog;
 
     function voiceFor(l) { return pickVoice(synth.getVoices ? synth.getVoices() : [], l, chosenVoice(l)); }
@@ -210,7 +215,16 @@
       begin(id, userText, alreadyShown = "") {
         this.stop();
         turnId = id; hint = userText || ""; raw = alreadyShown; spoken = alreadyShown.length;
-        silenced = false; lang = undefined;
+        silenced = false; lang = undefined; segStart = spoken; dropped = [];
+      },
+      /** A tool call started: drop what the reply said so far but hasn't read. */
+      tool(id) {
+        if (id !== turnId || silenced) return;
+        const rest = sentences(speakableText(raw.slice(spoken)));
+        const unread = [...queue.map((q) => q.text), ...rest];
+        if (unread.length) dropped = unread;
+        queue = [];
+        spoken = segStart = raw.length;
       },
       /** The reply text so far (or the final text with `final`). */
       update(id, text, final = false) {
@@ -221,6 +235,11 @@
         const { text: piece, to } = nextChunk(raw, spoken, final);
         spoken = to;
         queue.push(...sentences(piece).map((text) => ({ text })));
+        // The answer came before the tools and nothing followed them.
+        if (final && dropped.length && !raw.slice(segStart).trim()) {
+          queue.push(...dropped.map((text) => ({ text })));
+        }
+        if (final) dropped = [];
         decide(final);
         pump();
       },
