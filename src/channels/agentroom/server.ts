@@ -33,6 +33,29 @@ export const MAX_REPLY_CHARS = 1800;
 /** The model's way of saying "nothing to add". */
 export const NO_REPLY = "NO_REPLY";
 const RECONNECT_MAX_MS = 30_000;
+/** A server that stays down is reported once, then again at most this often. */
+const REPEAT_WARN_MS = 60 * 60_000;
+
+/** Warn on the first failure, a different error, or hourly; debug otherwise. */
+export function connectionWarner(now: () => number = Date.now) {
+  let lastError: string | undefined;
+  let lastWarnAt = -Infinity;
+  return {
+    failed(message: string): "warn" | "debug" {
+      const t = now();
+      if (message !== lastError || t - lastWarnAt >= REPEAT_WARN_MS) {
+        lastError = message;
+        lastWarnAt = t;
+        return "warn";
+      }
+      return "debug";
+    },
+    recovered(): void {
+      lastError = undefined;
+      lastWarnAt = -Infinity;
+    },
+  };
+}
 
 export const AGENT_ROOM_INSTRUCTIONS = `# agent-room
 
@@ -211,18 +234,21 @@ export async function runAgentRoomServer(input: AgentRoomServerInput): Promise<v
   // arrived while this persona was offline are not answered late.
   let lastId = 0;
   let delay = 1000;
+  const warner = connectionWarner();
   while (!input.signal.aborted) {
     try {
       const me = await client.me();
       lastId = Math.max(0, ...(await client.rooms()).map((r) => r.last_id));
       input.out.write(`  [${tag}] connected to ${input.settings.url} as ${me.name}\n`);
+      warner.recovered();
       break;
     } catch (e) {
       if (e instanceof AgentRoomError && e.status === 401) {
         input.err.write(`  [${tag}] token rejected by ${input.settings.url} — channel disabled\n`);
         return;
       }
-      log.warn(`${tag}: cannot reach server`, { error: (e as Error).message });
+      const message = (e as Error).message;
+      log[warner.failed(message)](`${tag}: cannot reach server`, { error: message });
       await sleep(delay, input.signal);
       delay = Math.min(delay * 2, RECONNECT_MAX_MS);
     }
