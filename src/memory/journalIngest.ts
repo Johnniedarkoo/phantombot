@@ -23,6 +23,7 @@
  */
 
 import { Database } from "bun:sqlite";
+import { finalizeStatementsOnClose } from "../lib/sqliteStatements.ts";
 import { existsSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -205,7 +206,7 @@ export async function openJournalStore(
   // database in a persona tree that has not been scaffolded yet, and bun's
   // `create: true` creates the FILE, not the directory above it.
   if (dbPath !== ":memory:") await mkdir(dirname(dbPath), { recursive: true });
-  const db = new Database(dbPath, { create: true });
+  const db = finalizeStatementsOnClose(new Database(dbPath, { create: true }));
   db.exec("PRAGMA busy_timeout = 5000");
   await enableWalMode(db);
   const store = new JournalStore(db);

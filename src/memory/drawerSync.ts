@@ -46,6 +46,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
+import { finalizeStatementsOnClose } from "../lib/sqliteStatements.ts";
 
 import { log } from "../lib/logger.ts";
 import {
@@ -110,7 +111,7 @@ export interface DrawerSyncResult {
 export async function openDrawerStore(
   dbPath: string,
 ): Promise<{ store: DrawerStore; db: Database; close: () => void }> {
-  const db = new Database(dbPath, { create: true });
+  const db = finalizeStatementsOnClose(new Database(dbPath, { create: true }));
   db.exec("PRAGMA busy_timeout = 5000");
   await enableWalMode(db);
   db.exec(SYNC_STATE_SCHEMA);

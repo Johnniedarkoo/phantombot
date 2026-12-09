@@ -14,6 +14,7 @@
  */
 
 import { Database } from "bun:sqlite";
+import { finalizeStatementsOnClose } from "./sqliteStatements.ts";
 import { mkdir } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
@@ -864,7 +865,7 @@ export async function openTaskStore(path: string): Promise<TaskStore> {
   if (path !== ":memory:") {
     await mkdir(dirname(path), { recursive: true });
   }
-  const db = new Database(path, { create: true });
+  const db = finalizeStatementsOnClose(new Database(path, { create: true }));
   db.exec("PRAGMA journal_mode = WAL");
   // Shared DB across processes (tick vs. run): block-and-retry on a busy
   // writer instead of throwing SQLITE_BUSY immediately. See store.ts.

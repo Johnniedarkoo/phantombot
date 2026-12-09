@@ -62,6 +62,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
+import { finalizeStatementsOnClose } from "../lib/sqliteStatements.ts";
 
 import { log } from "../lib/logger.ts";
 
@@ -204,8 +205,8 @@ export function checkIntegrity(dbPath: string): IntegrityResult {
   if (!existsSync(dbPath)) return { ok: false, detail: "missing" };
   let db: Database | undefined;
   try {
-    db = new Database(dbPath, { readonly: true, create: false });
-    const rows = db.query("PRAGMA integrity_check").all() as Array<
+    db = finalizeStatementsOnClose(new Database(dbPath, { readonly: true, create: false }));
+    const rows = db.prepare("PRAGMA integrity_check").all() as Array<
       Record<string, string>
     >;
     const detail = rows

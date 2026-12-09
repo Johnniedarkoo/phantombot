@@ -20,6 +20,7 @@
  */
 
 import { Database } from "bun:sqlite";
+import { finalizeStatementsOnClose } from "../lib/sqliteStatements.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -1888,7 +1889,7 @@ export async function openMemoryStore(path: string): Promise<MemoryStore> {
   if (path !== ":memory:") {
     await mkdir(dirname(path), { recursive: true });
   }
-  const db = new Database(path, { create: true });
+  const db = finalizeStatementsOnClose(new Database(path, { create: true }));
   // WAL keeps reads non-blocking, but the file is in fact shared across
   // processes — `phantombot run` persists turns while `phantombot tick`
   // records task runs against the same DB. WAL permits one writer at a

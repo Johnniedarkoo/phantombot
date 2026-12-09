@@ -23,6 +23,7 @@
  */
 
 import { Database } from "bun:sqlite";
+import { finalizeStatementsOnClose } from "./sqliteStatements.ts";
 import { assertTestWritable } from "./testGuard.ts";
 import { createCipheriv, createDecipheriv } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
@@ -203,7 +204,7 @@ export function openVaultWithSecret(
 ): Vault {
   const path = vaultPath(personaDir);
   mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path, { create: true });
+  const db = finalizeStatementsOnClose(new Database(path, { create: true }));
   // journal_mode = DELETE (rollback journal, not WAL): the vault is tiny and
   // low-traffic, so WAL's concurrency win is irrelevant, and WAL would leave a
   // `vault.sqlite-wal` sidecar holding uncheckpointed rows. That sidecar breaks

@@ -20,6 +20,7 @@
  */
 
 import { Database } from "bun:sqlite";
+import { finalizeStatementsOnClose } from "./sqliteStatements.ts";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { mkdir } from "node:fs/promises";
@@ -709,7 +710,7 @@ export class MemoryIndex {
     if (indexPath !== ":memory:") {
       await mkdir(dirname(indexPath), { recursive: true });
     }
-    const db = new Database(indexPath, { create: true });
+    const db = finalizeStatementsOnClose(new Database(indexPath, { create: true }));
     // Apply pragmas BEFORE constructing (which runs schema setup). The index
     // DB is shared across processes (tick reindex vs. run query); without
     // busy_timeout the first concurrent writer — including schema setup —
