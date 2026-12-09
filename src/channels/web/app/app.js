@@ -179,6 +179,13 @@
   bindAppearance("compact", "data-compact");
   bindAppearance("retro", "data-retro");
 
+  /** Report a client-side problem to the server log (read-aloud debugging). */
+  function clientLog(event, detail) {
+    try {
+      fetch("api/clientlog", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ event, detail: String(detail ?? "") }) }).catch(() => {});
+    } catch { /* best effort */ }
+  }
+
   /** iOS audio session (Safari 17+): "playback" to speak, "auto" to record. */
   function setAudioSession(type) {
     try { if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch { /* unsupported */ }
@@ -191,39 +198,53 @@
     const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {}, isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
     const chosenVoice = (lang) => { try { return localStorage.getItem(`voice.${lang}`) || undefined; } catch { return undefined; } };
-    // The persona's own voice, synthesized on the server (English only), played
-    // with Web Audio. The context must be resumed inside a gesture on iOS.
-    let serverVoice = false, audioCtx = null, source = null;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const remote = AudioCtx ? {
-      handles: (lang) => serverVoice && lang === "en" && !!audioCtx,
+    // The persona's own voice, synthesized on the server (English only). It
+    // plays through one <audio> element: iOS lets an element that a tap once
+    // started keep playing later without a tap, also after the microphone was
+    // used (Web Audio is suspended by a recording and needs a new tap).
+    let serverVoice = false, playerUnlocked = false;
+    const player = new Audio();
+    player.preload = "auto";
+    player.setAttribute("playsinline", "");
+    const SILENT_WAV = "data:audio/wav;base64,UklGRmQGAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const remote = {
+      handles: (lang) => serverVoice && lang === "en" && playerUnlocked,
       fetch: async (text) => {
         const r = await fetch("api/speech", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
         if (!r.ok) throw new Error(`speech ${r.status}`);
-        return r.arrayBuffer();
+        return r.blob();
       },
-      play: (bytes) => new Promise((resolve) => {
+      /** Resolves true when the sentence played, false when it could not. */
+      play: (blob) => new Promise((resolve) => {
         // Play through the ringer switch, like a media app (Safari 17+). Only
         // while speaking: "playback" blocks the microphone.
         setAudioSession("playback");
-        audioCtx.decodeAudioData(bytes.slice(0)).then((buffer) => {
-          const node = audioCtx.createBufferSource();
-          node.buffer = buffer;
-          node.connect(audioCtx.destination);
-          node.onended = () => { if (source === node) source = null; resolve(); };
-          source = node;
-          node.start();
-        }, () => resolve());
+        const url = URL.createObjectURL(blob);
+        let done = false, watchdog;
+        const finish = (ok, why) => {
+          if (done) return;
+          done = true;
+          clearTimeout(watchdog);
+          player.onended = player.onerror = player.onloadedmetadata = null;
+          URL.revokeObjectURL(url);
+          if (!ok) clientLog("speech playback failed", why);
+          resolve(ok);
+        };
+        // Never let one sentence hold up the rest of the reply.
+        const arm = (ms) => { clearTimeout(watchdog); watchdog = setTimeout(() => finish(true, "watchdog"), ms); };
+        player.onended = () => finish(true);
+        player.onerror = () => finish(false, `media error ${player.error?.code ?? "?"}`);
+        player.onloadedmetadata = () => { if (Number.isFinite(player.duration)) arm(player.duration * 1000 + 3000); };
+        arm(20000);
+        player.src = url;
+        player.play().catch((e) => finish(false, `play() ${e?.name || e}`));
       }),
-      stop: () => { try { source?.stop(); } catch { /* already stopped */ } source = null; },
-    } : null;
+      stop: () => { try { player.pause(); } catch { /* not playing */ } },
+    };
     const unlockAudio = () => {
-      if (!AudioCtx) return;
-      audioCtx ??= new AudioCtx();
-      audioCtx.resume?.().catch(() => {});
-      const silent = audioCtx.createBuffer(1, 1, 22050);
-      const node = audioCtx.createBufferSource();
-      node.buffer = silent; node.connect(audioCtx.destination); node.start();
+      if (playerUnlocked) return;
+      player.src = SILENT_WAV;
+      player.play().then(() => { playerUnlocked = true; }, () => {});
     };
     const speaker = PBSpeech.createSpeaker({
       synth, Utterance: SpeechSynthesisUtterance,
@@ -248,9 +269,9 @@
     });
     // iOS needs a gesture after every launch before speech can play.
     for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, unlock, { capture: true });
-    // Web Audio may only resume on touchend/click on iOS; retry until it runs.
+    // iOS may only allow media playback on touchend/click; retry until it has.
     for (const type of ["touchend", "click"]) {
-      document.addEventListener(type, () => { if (on && audioCtx?.state !== "running") unlockAudio(); }, { capture: true });
+      document.addEventListener(type, () => { if (on) unlockAudio(); }, { capture: true });
     }
     // Voices load late on some browsers; asking early starts the load.
     synth.getVoices?.();

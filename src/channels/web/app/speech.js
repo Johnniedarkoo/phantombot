@@ -121,7 +121,8 @@
    * the queue is ours and each piece is one sentence.
    *
    * `remote`, when given, is a server voice: { handles(lang), fetch(text) →
-   * Promise<audio>, play(audio) → Promise (resolves when done), stop() }. For a
+   * Promise<audio>, play(audio) → Promise (resolves when done; false when it
+   * could not play), stop() }. For a
    * language it handles, the next few sentences are fetched ahead while the
    * current one plays; a failed fetch is spoken by the device voice instead.
    */
@@ -155,7 +156,11 @@
       item.audio.then((audio) => {
         if (speaking !== token) return;
         if (!audio) { speaking = null; speakLocal(item.text); return; }
-        Promise.resolve(remote.play(audio)).then(finish, finish);
+        // play() resolving false means it could not play: say it with the device voice.
+        Promise.resolve(remote.play(audio)).then((ok) => {
+          if (ok === false && speaking === token) { speaking = null; speakLocal(item.text); }
+          else finish();
+        }, finish);
       });
     }
 

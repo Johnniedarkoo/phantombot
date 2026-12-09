@@ -562,6 +562,12 @@ describe("web handler", () => {
     expect(await r.text()).not.toContain("secret");
   });
 
+  test("clientlog accepts a short report", async () => {
+    const h = handlerWith(scripted([]).run);
+    const r = await h(req("/api/clientlog", { method: "POST", body: JSON.stringify({ event: "speech playback failed", detail: "play() NotAllowedError" }) }), LOOP);
+    expect(r.status).toBe(200);
+  });
+
   test("info says whether the server can speak", async () => {
     const h = handlerWith(scripted([]).run, { ttsSupportImpl: async () => ({ ok: true }) });
     const r = await h(req("/api/info"), LOOP);

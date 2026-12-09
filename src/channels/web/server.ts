@@ -9,6 +9,7 @@
  *   POST /api/voice           multipart: audio → transcript → turn
  *                             (`mode=transcribe`: transcript only, no turn)
  *   POST /api/speech          JSON { text } → one sentence as audio (configured TTS)
+ *   POST /api/clientlog       JSON { event, detail } → one line in the daemon log
  *   POST /api/stop            abort the turn in flight
  *   GET  /api/file/<name>     an image this conversation uploaded
  *   GET  /api/push/key        the server's Web Push public key
@@ -407,6 +408,16 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       if (req.method === "POST" && path === "/api/message") return await message(session, req);
       if (req.method === "POST" && path === "/api/voice") return await voice(session, req);
       if (req.method === "POST" && path === "/api/speech") return await speech(req);
+      if (req.method === "POST" && path === "/api/clientlog") {
+        // The phone app's own problems (e.g. read-aloud playback), for debugging.
+        const body = (await req.json().catch(() => ({}))) as { event?: unknown; detail?: unknown };
+        log.warn("web: client reported", {
+          login: auth.login,
+          event: String(body.event ?? "").slice(0, 80),
+          detail: String(body.detail ?? "").slice(0, 300),
+        });
+        return json({ ok: true });
+      }
       if (
         (req.method === "GET" && path === "/api/push/key") ||
         (req.method === "POST" && (path === "/api/push/subscribe" || path === "/api/push/unsubscribe"))

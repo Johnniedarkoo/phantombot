@@ -185,6 +185,21 @@ describe("createSpeaker", () => {
     expect(played[2]).toBe("audio:Record what you like.");
   });
 
+  test("a sentence the server voice could not play is spoken by the device voice", async () => {
+    const f = fakeSynth();
+    const remote = {
+      handles: (l: string) => l === "en",
+      fetch: async (t: string) => `audio:${t}`,
+      play: async () => false,
+      stop: () => {},
+    };
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, remote, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "hello");
+    sp.update("t1", "This is the only sentence of the answer, and that is fine.", true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.spoken.map((u: any) => u.text)).toEqual(["This is the only sentence of the answer, and that is fine."]);
+  });
+
   test("a failed server fetch is spoken by the device voice, and Dutch stays on the device", async () => {
     const f = fakeSynth();
     const remote = {
