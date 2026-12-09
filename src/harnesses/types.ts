@@ -184,6 +184,12 @@ export interface HarnessRequest {
    */
   toolsMode?: "none" | { allow: string[] };
   /**
+   * The threat judge: its prompt is the persona's full system prompt, so a
+   * prompt cache can keep it warm apart from other work (llama.cpp slot
+   * pinning). Only the judge sets this.
+   */
+  threatJudge?: boolean;
+  /**
    * MCP capability mode. Omitted = the harness's normal turn, which loads
    * every MCP server the CLI is configured with (including the user's remote
    * claude.ai connectors). `"none"` runs the turn with ZERO MCP servers.

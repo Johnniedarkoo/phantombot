@@ -17,12 +17,14 @@ describe("llama.cpp slot pinning", () => {
     expect(llamacppSlotRole({ conversation: "system:nightly:2026-12-09:compact" })).toBe("background");
     expect(llamacppSlotRole({ conversation: "web:me", toolsMode: "none" })).toBe("background");
     expect(llamacppSlotRole({})).toBe("background");
+    expect(llamacppSlotRole({ toolsMode: "none", threatJudge: true })).toBe("judge");
   });
 
   test("the extension maps the role to a slot id", () => {
     expect(llamacppSlotFromEnv({ PHANTOMBOT_LLAMACPP_SLOT: "chat" })).toBe(0);
     expect(llamacppSlotFromEnv({ PHANTOMBOT_LLAMACPP_SLOT: "background" })).toBe(1);
     expect(llamacppSlotFromEnv({})).toBeUndefined();
+    expect(llamacppSlotFromEnv({ PHANTOMBOT_LLAMACPP_SLOT: "judge" })).toBe(2);
     expect(llamacppSlotFromEnv({ PHANTOMBOT_LLAMACPP_SLOT: "2" })).toBeUndefined();
   });
 

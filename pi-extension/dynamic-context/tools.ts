@@ -289,13 +289,15 @@ export function runtimeModelsUrl(baseUrl: string): string {
  * slots ignores an unknown id and picks a slot itself.
  */
 export const ENV_LLAMACPP_SLOT = "PHANTOMBOT_LLAMACPP_SLOT";
-export const LLAMACPP_SLOTS = { chat: 0, background: 1 } as const;
+export const LLAMACPP_SLOTS = { chat: 0, background: 1, judge: 2 } as const;
 
 export function llamacppSlotFromEnv(
   env: Record<string, string | undefined>,
 ): number | undefined {
   const role = env[ENV_LLAMACPP_SLOT]?.trim();
-  return role === "chat" || role === "background" ? LLAMACPP_SLOTS[role] : undefined;
+  return role === "chat" || role === "background" || role === "judge"
+    ? LLAMACPP_SLOTS[role]
+    : undefined;
 }
 
 /** The payload with `id_slot` for a llamacpp request; undefined leaves it unchanged. */

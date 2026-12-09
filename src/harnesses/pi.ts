@@ -1187,11 +1187,13 @@ export const ENV_LLAMACPP_SLOT = "PHANTOMBOT_LLAMACPP_SLOT";
  * Which llama.cpp slot a spawn uses: "chat" for a conversation turn, so its
  * cached prompt stays warm; "background" for task wakes, nightly work and
  * tool-less side calls (threat judge, fact extraction), which would otherwise
- * evict it.
+ * evict it. The threat judge gets a slot of its own: its prompt is the
+ * persona's full system prompt, the same on every screen.
  */
 export function llamacppSlotRole(
-  req: Pick<HarnessRequest, "conversation" | "toolsMode">,
-): "chat" | "background" {
+  req: Pick<HarnessRequest, "conversation" | "toolsMode" | "threatJudge">,
+): "chat" | "background" | "judge" {
+  if (req.threatJudge) return "judge";
   const c = req.conversation;
   if (!c || req.toolsMode === "none") return "background";
   return c.startsWith("tick:") || c.startsWith("system:") ? "background" : "chat";

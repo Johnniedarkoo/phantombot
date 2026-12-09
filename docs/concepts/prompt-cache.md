@@ -50,11 +50,13 @@ so the next chat turn reprocesses its whole prompt even though phantombot
 kept the epoch. With `[harnesses.pi] llamacpp_slots = true`, every Pi
 request to the `llamacpp` provider carries llama-server's `id_slot`: slot 0
 for conversation turns, slot 1 for task wakes (`tick:*`), nightly work
-(`system:*`), tool-less side calls and capability delegates. The model's
-preset needs at least two slots; with `kv-unified = true` they share one
+(`system:*`), tool-less side calls and capability delegates, and slot 2
+for the threat judge, whose prompt is the persona's full system prompt and
+stays the same between screens. The model's preset needs three slots:
+llama-server ignores an `id_slot` it doesn't have and picks a slot itself,
+which may be the chat's. With `kv-unified = true` the slots share one
 context pool, and `no-cache-idle-slots = true` stops llama-server clearing
-the idle chat slot when the other one gets a task. A server with fewer
-slots ignores an unknown `id_slot`.
+an idle slot when another one gets a task.
 
 ## Security boundaries
 

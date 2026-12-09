@@ -541,6 +541,7 @@ export function makeHarnessJudgeComplete(
       history: [],
       // No persona: the judge is not Robbie, it is an inert classifier.
       workingDir: cwd,
+      threatJudge: true,
       // Harness temp files (the argv spill, #426) belong under the spawning
       // persona's OWN dir, never the shared system /tmp: `cwd` here is the
       // persona dir, so `<cwd>/tmp` inherits its ownership, permissions and
