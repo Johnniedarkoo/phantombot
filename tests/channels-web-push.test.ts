@@ -315,3 +315,61 @@ describe("notify routing", () => {
     expect(sent).toEqual(["hi"]);
   });
 });
+
+describe("reply push while away", () => {
+  async function setup() {
+    await loadOrCreateVapidKeys(workdir);
+    const ua = browser();
+    await addSubscription(workdir, "owner@github", { endpoint: "https://web.push.apple.com/r", keys: ua.keys });
+    const sent: string[] = [];
+    const h = createWebHandler({
+      config: { voice: { provider: "none" } } as unknown as Config,
+      persona: "tester",
+      agentDir: workdir,
+      harnesses: [],
+      memory,
+      settings: { host: "127.0.0.1", port: 0, allowedLogins: ["owner@github"], pushNotifications: true },
+      inboxRoot: () => join(workdir, "inbox"),
+      runTurnImpl: async function* () {
+        yield { type: "text", text: "**Done**: the report is ready." };
+        yield { type: "done", finalText: "**Done**: the report is ready." };
+      } as never,
+      pushFetch: async (_url, init) => {
+        sent.push(decrypt(Buffer.from(init.body as Uint8Array), ua));
+        return new Response(null, { status: 201 });
+      },
+    });
+    const send = async () => {
+      const form = new FormData();
+      form.set("text", "write the report");
+      await h(new Request("http://x/api/message", { method: "POST", headers: OWNER, body: form }), "127.0.0.1");
+      await new Promise((r) => setTimeout(r, 50));
+    };
+    return { h, sent, send };
+  }
+
+  test("a reply that finishes with the app hidden is pushed", async () => {
+    const { h, sent, send } = await setup();
+    const stream = await h(new Request("http://x/api/events", { headers: OWNER }), "127.0.0.1");
+    await h(post("/api/presence", { visible: false }), "127.0.0.1");
+    await send();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]!).body).toBe("Done: the report is ready.");
+    await stream.body?.cancel();
+  });
+
+  test("no push while the app is on screen", async () => {
+    const { h, sent, send } = await setup();
+    const stream = await h(new Request("http://x/api/events", { headers: OWNER }), "127.0.0.1");
+    await h(post("/api/presence", { visible: true }), "127.0.0.1");
+    await send();
+    expect(sent).toHaveLength(0);
+    await stream.body?.cancel();
+  });
+
+  test("a closed app (no event stream) counts as away", async () => {
+    const { sent, send } = await setup();
+    await send();
+    expect(sent).toHaveLength(1);
+  });
+});

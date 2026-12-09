@@ -10,6 +10,7 @@
  *                             (`mode=transcribe`: transcript only, no turn)
  *   POST /api/speech          JSON { text } → one sentence as audio (configured TTS)
  *   POST /api/clientlog       JSON { event, detail } → one line in the daemon log
+ *   POST /api/presence        JSON { visible } → whether the app is on screen
  *   POST /api/stop            abort the turn in flight
  *   GET  /api/file/<name>     an image this conversation uploaded
  *   GET  /api/push/key        the server's Web Push public key
@@ -42,6 +43,8 @@ import {
   addSubscription,
   loadOrCreateVapidKeys,
   parseSubscription,
+  pushToAll,
+  type PushFetch,
   readSubscriptions,
   removeSubscription,
 } from "./push.ts";
@@ -58,6 +61,19 @@ export const MAX_IMAGES = 6;
 /** One read-aloud request is one sentence or line of a reply. */
 export const MAX_SPEECH_CHARS = 1000;
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+/** Length of the reply excerpt in a "reply finished" push. */
+export const REPLY_PUSH_CHARS = 160;
+
+/** Plain-text start of a reply for a notification body. */
+export function replyExcerpt(text: string, max = REPLY_PUSH_CHARS): string {
+  const plain = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`#>|~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain.length > max ? `${plain.slice(0, max - 1).trimEnd()}…` : plain;
+}
 const SSE_PING_MS = 20_000;
 const FILE_NAME = /^[0-9a-f]{16}\.(jpg|png|gif|webp|heic)$/;
 
@@ -100,6 +116,7 @@ export interface WebServerInput {
   sttSupportImpl?: typeof sttSupport;
   synthesizeImpl?: typeof synthesize;
   ttsSupportImpl?: typeof ttsSupport;
+  pushFetch?: PushFetch;
   /** Port override (tests pass 0 for an ephemeral port). */
   port?: number;
   /** Called once the socket is listening, with the bound port. */
@@ -141,6 +158,31 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     });
   }
 
+  /**
+   * Whether each login's app is on screen. A login counts as away when the
+   * app said it was hidden, or when no event stream is open (closed app).
+   */
+  const hidden = new Set<string>();
+  const openStreams = new Map<string, number>();
+  const away = (login: string) => hidden.has(login) || (openStreams.get(login) ?? 0) === 0;
+
+  /** A reply that finished while the app was away arrives as a push. */
+  function pushReplyIfAway(login: string, text: string): void {
+    if (!input.settings.pushNotifications || !text.trim() || !away(login)) return;
+    const body = replyExcerpt(text);
+    void pushToAll(
+      input.agentDir,
+      { title: input.persona, body, url: "./" },
+      {
+        login,
+        ...(input.settings.pushSubject ? { subject: input.settings.pushSubject } : {}),
+        ...(input.pushFetch ? { fetchImpl: input.pushFetch } : {}),
+      },
+    ).then((r) => {
+      if (r.delivered > 0) log.info("web push: reply sent while away", { persona: input.persona, login });
+    });
+  }
+
   const sessionFor = (login: string): WebSession => {
     let s = sessions.get(login);
     if (!s) {
@@ -155,6 +197,9 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         ...(input.runTurnImpl ? { runTurnImpl: input.runTurnImpl } : {}),
       });
       sessions.set(login, s);
+      s.subscribe((e: WebEvent) => {
+        if (e.type === "done") pushReplyIfAway(login, e.text);
+      });
     }
     return s;
   };
@@ -175,8 +220,15 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     return new Response(body, { headers });
   }
 
-  function events(session: WebSession, signal: AbortSignal): Response {
+  function events(session: WebSession, login: string, signal: AbortSignal): Response {
     const enc = new TextEncoder();
+    let open = true;
+    openStreams.set(login, (openStreams.get(login) ?? 0) + 1);
+    const closed = () => {
+      if (!open) return;
+      open = false;
+      openStreams.set(login, Math.max(0, (openStreams.get(login) ?? 1) - 1));
+    };
     let unsubscribe = () => {};
     let ping: ReturnType<typeof setInterval> | undefined;
     const stream = new ReadableStream<Uint8Array>({
@@ -198,6 +250,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
           }
         }, SSE_PING_MS);
         signal.addEventListener("abort", () => {
+          closed();
           unsubscribe();
           if (ping) clearInterval(ping);
           try {
@@ -208,6 +261,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         });
       },
       cancel() {
+        closed();
         unsubscribe();
         if (ping) clearInterval(ping);
       },
@@ -401,7 +455,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 60));
         return json({ messages: await session.history(limit) });
       }
-      if (req.method === "GET" && path === "/api/events") return events(session, req.signal);
+      if (req.method === "GET" && path === "/api/events") return events(session, auth.login, req.signal);
       if (req.method === "GET" && path.startsWith("/api/file/")) {
         return await file(session, decodeURIComponent(path.slice("/api/file/".length)));
       }
@@ -416,6 +470,12 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
           event: String(body.event ?? "").slice(0, 80),
           detail: String(body.detail ?? "").slice(0, 300),
         });
+        return json({ ok: true });
+      }
+      if (req.method === "POST" && path === "/api/presence") {
+        const body = (await req.json().catch(() => ({}))) as { visible?: unknown };
+        if (body.visible === false) hidden.add(auth.login);
+        else hidden.delete(auth.login);
         return json({ ok: true });
       }
       if (

@@ -157,6 +157,11 @@ send call `speak()` once silently; backgrounding the app stops speech.
 - The service worker always calls `showNotification` (iOS revokes a
   subscription after silent pushes), tells an open app to reload its history,
   and on tap focuses the app or opens it.
+- A chat reply that finishes while the app is away is pushed to that login
+  with the start of the reply. Away means the app reported itself hidden
+  (`POST /api/presence`, sent on `visibilitychange`) or no event stream is
+  open. Tapping it opens the app, which reads the rest of a reply that read
+  aloud was waiting on.
 
 ## 8. Testing (milestone 1)
 

@@ -1201,6 +1201,17 @@
     if (document.hidden) { press = null; finishRecording("cancel"); closeMeter(); }
   });
 
+  // The server pushes a reply that finishes while the app is off screen.
+  function reportPresence() {
+    const body = new Blob([JSON.stringify({ visible: !document.hidden })], { type: "application/json" });
+    if (!(navigator.sendBeacon && navigator.sendBeacon("api/presence", body))) {
+      fetch("api/presence", { method: "POST", body, keepalive: true }).catch(() => {});
+    }
+  }
+  document.addEventListener("visibilitychange", reportPresence);
+  window.addEventListener("pagehide", reportPresence);
+  reportPresence();
+
   // ---------- boot ----------
   (async () => {
     try {

@@ -350,13 +350,13 @@ export interface PushDeliveryReport {
 }
 
 /**
- * Send `message` to every subscription of this persona. Gone subscriptions
+ * Send `message` to every subscription of this persona (or of one login). Gone subscriptions
  * (404/410) are deleted. Never throws.
  */
 export async function pushToAll(
   agentDir: string,
   message: PushMessage,
-  opts: { subject?: string; fetchImpl?: PushFetch } = {},
+  opts: { subject?: string; fetchImpl?: PushFetch; login?: string } = {},
 ): Promise<PushDeliveryReport> {
   const report: PushDeliveryReport = { delivered: 0, attempted: 0, deliveredLogins: [], errors: [] };
   let keys: VapidKeys | undefined;
@@ -366,7 +366,9 @@ export async function pushToAll(
     report.reason = `server keys unreadable: ${(e as Error).message}`;
     return report;
   }
-  const subs = await readSubscriptions(agentDir);
+  const subs = (await readSubscriptions(agentDir)).filter(
+    (sub) => opts.login === undefined || sub.login === opts.login,
+  );
   if (!keys || subs.length === 0) {
     report.reason = "no phone has turned notifications on";
     return report;
