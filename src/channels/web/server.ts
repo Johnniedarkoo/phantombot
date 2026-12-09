@@ -171,6 +171,9 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
    * app said it was hidden, or when no event stream is open (closed app).
    */
   const hidden = new Set<string>();
+  /** Client time of the newest presence report: iOS can deliver a "hidden"
+   * beacon late, after the "visible" one sent on return. */
+  const presenceAt = new Map<string, number>();
   const openStreams = new Map<string, number>();
   const away = (login: string) => hidden.has(login) || (openStreams.get(login) ?? 0) === 0;
 
@@ -467,6 +470,8 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       if (req.method === "GET" && path.startsWith("/api/file/")) {
         return await file(session, decodeURIComponent(path.slice("/api/file/".length)));
       }
+      // Sending something is proof the app is on screen.
+      if (req.method === "POST" && (path === "/api/message" || path === "/api/voice")) hidden.delete(auth.login);
       if (req.method === "POST" && path === "/api/message") return await message(session, req);
       if (req.method === "POST" && path === "/api/voice") return await voice(session, req);
       if (req.method === "POST" && path === "/api/speech") return await speech(req);
@@ -481,9 +486,16 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         return json({ ok: true });
       }
       if (req.method === "POST" && path === "/api/presence") {
-        const body = (await req.json().catch(() => ({}))) as { visible?: unknown };
+        const body = (await req.json().catch(() => ({}))) as { visible?: unknown; at?: unknown };
+        const at = typeof body.at === "number" ? body.at : Date.now();
+        if (at < (presenceAt.get(auth.login) ?? 0)) return json({ ok: true, stale: true });
+        presenceAt.set(auth.login, at);
+        const wasHidden = hidden.has(auth.login);
         if (body.visible === false) hidden.add(auth.login);
         else hidden.delete(auth.login);
+        if (wasHidden !== hidden.has(auth.login)) {
+          log.info("web: app presence", { login: auth.login, visible: !hidden.has(auth.login) });
+        }
         return json({ ok: true });
       }
       if (

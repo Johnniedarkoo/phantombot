@@ -322,6 +322,8 @@ describe("reply push while away", () => {
     const ua = browser();
     await addSubscription(workdir, "owner@github", { endpoint: "https://web.push.apple.com/r", keys: ua.keys });
     const sent: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
     const h = createWebHandler({
       config: { voice: { provider: "none" } } as unknown as Config,
       persona: "tester",
@@ -331,6 +333,7 @@ describe("reply push while away", () => {
       settings: { host: "127.0.0.1", port: 0, allowedLogins: ["owner@github"], pushNotifications: true },
       inboxRoot: () => join(workdir, "inbox"),
       runTurnImpl: async function* () {
+        await gate;
         yield { type: "text", text: "**Done**: the report is ready." };
         yield { type: "done", finalText: "**Done**: the report is ready." };
       } as never,
@@ -339,10 +342,13 @@ describe("reply push while away", () => {
         return new Response(null, { status: 201 });
       },
     });
-    const send = async () => {
+    /** Send a message; `meanwhile` runs while the reply is being written. */
+    const send = async (meanwhile: () => Promise<unknown> = async () => {}) => {
       const form = new FormData();
       form.set("text", "write the report");
       await h(new Request("http://x/api/message", { method: "POST", headers: OWNER, body: form }), "127.0.0.1");
+      await meanwhile();
+      release();
       await new Promise((r) => setTimeout(r, 50));
     };
     return { h, sent, send };
@@ -351,8 +357,7 @@ describe("reply push while away", () => {
   test("a reply that finishes with the app hidden is pushed", async () => {
     const { h, sent, send } = await setup();
     const stream = await h(new Request("http://x/api/events", { headers: OWNER }), "127.0.0.1");
-    await h(post("/api/presence", { visible: false }), "127.0.0.1");
-    await send();
+    await send(() => h(post("/api/presence", { visible: false }), "127.0.0.1"));
     expect(sent).toHaveLength(1);
     expect(JSON.parse(sent[0]!).body).toBe("Done: the report is ready.");
     await stream.body?.cancel();
@@ -371,5 +376,39 @@ describe("reply push while away", () => {
     const { sent, send } = await setup();
     await send();
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe("presence ordering", () => {
+  test("a late 'hidden' report older than the newest 'visible' one is ignored", async () => {
+    await loadOrCreateVapidKeys(workdir);
+    const ua = browser();
+    await addSubscription(workdir, "owner@github", { endpoint: "https://web.push.apple.com/p", keys: ua.keys });
+    const sent: string[] = [];
+    const h = createWebHandler({
+      config: { voice: { provider: "none" } } as unknown as Config,
+      persona: "tester",
+      agentDir: workdir,
+      harnesses: [],
+      memory,
+      settings: { host: "127.0.0.1", port: 0, allowedLogins: ["owner@github"], pushNotifications: true },
+      inboxRoot: () => join(workdir, "inbox"),
+      runTurnImpl: async function* () {
+        yield { type: "done", finalText: "ok" };
+      } as never,
+      pushFetch: async () => {
+        sent.push("x");
+        return new Response(null, { status: 201 });
+      },
+    });
+    const stream = await h(new Request("http://x/api/events", { headers: OWNER }), "127.0.0.1");
+    await h(post("/api/presence", { visible: true, at: 2000 }), "127.0.0.1");
+    await h(post("/api/presence", { visible: false, at: 1000 }), "127.0.0.1");
+    const form = new FormData();
+    form.set("text", "hi");
+    await h(new Request("http://x/api/message", { method: "POST", headers: OWNER, body: form }), "127.0.0.1");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toHaveLength(0);
+    await stream.body?.cancel();
   });
 });

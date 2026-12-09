@@ -1203,7 +1203,7 @@
 
   // The server pushes a reply that finishes while the app is off screen.
   function reportPresence() {
-    const body = new Blob([JSON.stringify({ visible: !document.hidden })], { type: "application/json" });
+    const body = new Blob([JSON.stringify({ visible: !document.hidden, at: Date.now() })], { type: "application/json" });
     if (!(navigator.sendBeacon && navigator.sendBeacon("api/presence", body))) {
       fetch("api/presence", { method: "POST", body, keepalive: true }).catch(() => {});
     }
