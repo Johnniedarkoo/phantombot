@@ -76,6 +76,8 @@
     fit();
   }
   const ATTACHED = /^\[attached: (.+)\]$/gm;
+  // Notes for the model only (session.ts DICTATED_NOTE / SPOKEN_NOTE).
+  const SPEECH_NOTE = /^\[(?:dictated|read aloud): [^\n]*\]$/gm;
 
   let info = { persona: "", voice: false, maxImages: 6 };
   let current = null; // The in-flight turn and its chat element.
@@ -177,6 +179,11 @@
   bindAppearance("compact", "data-compact");
   bindAppearance("retro", "data-retro");
 
+  /** iOS audio session (Safari 17+): "playback" to speak, "auto" to record. */
+  function setAudioSession(type) {
+    try { if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch { /* unsupported */ }
+  }
+
   // ---------- read aloud (speechSynthesis, off by default) ----------
   const speech = (() => {
     const btn = $("speak");
@@ -196,6 +203,9 @@
         return r.arrayBuffer();
       },
       play: (bytes) => new Promise((resolve) => {
+        // Play through the ringer switch, like a media app (Safari 17+). Only
+        // while speaking: "playback" blocks the microphone.
+        setAudioSession("playback");
         audioCtx.decodeAudioData(bytes.slice(0)).then((buffer) => {
           const node = audioCtx.createBufferSource();
           node.buffer = buffer;
@@ -209,8 +219,6 @@
     } : null;
     const unlockAudio = () => {
       if (!AudioCtx) return;
-      // Play through the ringer switch, like a media app (Safari 17+).
-      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch { /* unsupported */ }
       audioCtx ??= new AudioCtx();
       audioCtx.resume?.().catch(() => {});
       const silent = audioCtx.createBuffer(1, 1, 22050);
@@ -294,7 +302,7 @@
   /** Split a stored user message into caption + image file names. */
   function splitUser(text) {
     const images = [];
-    const caption = text.replace(ATTACHED, (_, p) => { images.push(p.split(/[\\/]/).pop()); return ""; }).trim();
+    const caption = text.replace(ATTACHED, (_, p) => { images.push(p.split(/[\\/]/).pop()); return ""; }).replace(SPEECH_NOTE, "").trim();
     return { text: caption, images };
   }
 
@@ -824,6 +832,7 @@
   micBtn.onclick = async () => {
     if (rec) { rec.stop(); return; }
     speech.stop();
+    setAudioSession("auto");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       // iOS Safari records audio/mp4 (AAC); others webm or ogg Opus.
