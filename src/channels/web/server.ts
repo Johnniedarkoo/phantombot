@@ -148,7 +148,12 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     const text = typeof body.text === "string" ? body.text.trim() : "";
     if (!text) return json({ error: "text is empty" }, 400);
     if (text.length > MAX_SPEECH_CHARS) return json({ error: "text too long" }, 413);
-    const r = await doSynthesize(input.config, text);
+    // A sentence the app no longer wants (read-aloud stopped, new reply) is
+    // cancelled upstream too, so it does not hold up the next one.
+    const r = await doSynthesize(input.config, text, (url, init) =>
+      fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, req.signal]) : req.signal }),
+    );
+    if (req.signal.aborted) return new Response(null, { status: 499 });
     if (!r.ok) {
       log.warn("web: speech synthesis failed", { error: r.error });
       return json({ error: "speech synthesis failed" }, 502);

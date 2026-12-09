@@ -210,8 +210,8 @@
     const remote = {
       // Always try: if iOS refuses, play() resolves false and the device voice reads it.
       handles: (lang) => serverVoice && lang === "en",
-      fetch: async (text) => {
-        const r = await fetch("api/speech", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+      fetch: async (text, signal) => {
+        const r = await fetch("api/speech", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }), signal });
         if (!r.ok) throw new Error(`speech ${r.status}`);
         return r.blob();
       },

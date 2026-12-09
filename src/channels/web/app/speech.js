@@ -149,6 +149,12 @@
 
     const PREFETCH = 3;
 
+    /** Empty the queue and cancel audio still being made for it. */
+    function dropQueue() {
+      for (const item of queue) { try { item.ctl?.abort(); } catch { /* ignore */ } }
+      queue = [];
+    }
+
     function pump() {
       if (!queue.length) { maybeFinished(); return; }
       if (paused || speaking || !lang) return;
@@ -158,7 +164,9 @@
 
     function prefetch() {
       for (const item of queue.slice(0, PREFETCH)) {
-        if (!item.audio) item.audio = Promise.resolve().then(() => remote.fetch(item.text)).catch(() => null);
+        if (item.audio) continue;
+        item.ctl = typeof AbortController === "function" ? new AbortController() : null;
+        item.audio = Promise.resolve().then(() => remote.fetch(item.text, item.ctl?.signal)).catch(() => null);
       }
     }
 
@@ -232,7 +240,7 @@
         const rest = sentences(speakableText(raw.slice(spoken)));
         const unread = [...queue.map((q) => q.text), ...rest];
         if (unread.length) dropped = unread;
-        queue = [];
+        dropQueue();
         spoken = segStart = raw.length;
       },
       /** The reply text so far (or the final text with `final`). */
@@ -272,7 +280,7 @@
       /** Stop talking and stay quiet for the rest of this reply. */
       stop() {
         silenced = true;
-        queue = []; playing = null;
+        dropQueue(); playing = null;
         clearTimer(watchdog);
         speaking = null;
         try { synth.cancel(); } catch { /* ignore */ }

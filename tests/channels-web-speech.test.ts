@@ -185,6 +185,25 @@ describe("createSpeaker", () => {
     expect(played[2]).toBe("audio:Record what you like.");
   });
 
+  test("stopping cancels audio still being made for queued sentences", async () => {
+    const f = fakeSynth();
+    const signals: (AbortSignal | undefined)[] = [];
+    const remote = {
+      handles: (l: string) => l === "en",
+      fetch: async (t: string, signal?: AbortSignal) => { signals.push(signal); return `audio:${t}`; },
+      play: () => new Promise<void>(() => {}),
+      stop: () => {},
+    };
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, remote, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "plan my day");
+    sp.update("t1", "First the dentist. Then the report. Then groceries. Then a run.", true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(signals.length).toBe(4); // the one playing plus three ahead
+    sp.stop();
+    // The one playing is not cancelled through its fetch; the queued ones are.
+    expect(signals.slice(1).every((s) => s?.aborted)).toBe(true);
+  });
+
   test("a sentence the server voice could not play is spoken by the device voice", async () => {
     const f = fakeSynth();
     const remote = {
