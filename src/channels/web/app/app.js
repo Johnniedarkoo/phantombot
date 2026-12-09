@@ -181,11 +181,13 @@
   const speech = (() => {
     const btn = $("speak");
     const synth = window.speechSynthesis;
-    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {}, isOn: () => false };
+    const noop = { begin() {}, update() {}, stop() {}, unlockIfOn() {}, isOn: () => false, voices: () => [], choose() {} };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
+    const chosenVoice = (lang) => { try { return localStorage.getItem(`voice.${lang}`) || undefined; } catch { return undefined; } };
     const speaker = PBSpeech.createSpeaker({
       synth, Utterance: SpeechSynthesisUtterance,
       fallbackLang: /^nl/i.test(navigator.language) ? "nl" : "en",
+      chosenVoice,
     });
     let on = false, unlocked = false;
     try { on = localStorage.getItem("speak") === "true"; } catch { /* storage unavailable */ }
@@ -216,6 +218,19 @@
       stop: () => speaker.stop(),
       unlockIfOn: () => { if (on) { speaker.unlock(); unlocked = true; } },
       isOn: () => on,
+      /** English and Dutch voices this device offers, with the one in use marked. */
+      voices: () => ["en", "nl"].map((lang) => {
+        const list = (synth.getVoices?.() || []).filter((v) => String(v.lang || "").toLowerCase().replace("_", "-").startsWith(lang));
+        return { lang, list, current: PBSpeech.pickVoice(list, lang, chosenVoice(lang)) };
+      }),
+      /** Use this voice for its language from now on, and let it say a line. */
+      choose: (lang, voice) => {
+        try { localStorage.setItem(`voice.${lang}`, voice.voiceURI); } catch { /* storage unavailable */ }
+        speaker.stop();
+        const u = new SpeechSynthesisUtterance(lang === "nl" ? "Hallo, zo klink ik." : "Hello, this is how I sound.");
+        u.lang = voice.lang; u.voice = voice;
+        synth.speak(u);
+      },
     };
   })();
   const fmtTime = (at) => at ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
@@ -549,6 +564,7 @@
     ["chattiness", "Control progress messages"],
     ["model", "Show or switch the model"],
     ["help", "List slash commands"],
+    ["voices", "Choose the read-aloud voice (this device)"],
   ];
   const commandMenu = $("command-menu");
   let activeCommand = -1;
@@ -680,10 +696,44 @@
     }
   }
 
+  /** `/voices`: list this device's voices in the chat; tap one to use it. Never sent. */
+  function showVoices() {
+    const el = noticeEl("");
+    const bubble = el.querySelector(".bubble");
+    const groups = speech.voices();
+    if (!groups.some((g) => g.list.length)) bubble.textContent = "This browser lists no English or Dutch voices.";
+    else bubble.textContent = "Read-aloud voices on this device. Tap one to use it for that language.";
+    for (const { lang, list, current } of groups) {
+      if (!list.length) continue;
+      const head = document.createElement("div");
+      head.className = "voice-lang";
+      head.textContent = lang === "nl" ? "Dutch" : "English";
+      const ul = document.createElement("ul");
+      ul.className = "voices";
+      for (const v of list) {
+        const li = document.createElement("li");
+        li.textContent = `${v === current ? "▶ " : ""}${v.name} · ${v.lang}${v.localService ? "" : " · online"}`;
+        const uri = document.createElement("small");
+        uri.textContent = v.voiceURI;
+        li.append(uri);
+        li.addEventListener("click", () => { speech.choose(lang, v); el.remove(); showVoices(); });
+        ul.append(li);
+      }
+      bubble.append(head, ul);
+    }
+    log.append(el);
+    scroll(true);
+  }
+
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     speech.unlockIfOn(); // A send is a gesture: iOS lets the reply speak.
     const text = textEl.value.trim();
+    if (text === "/voices" && pending.length === 0) {
+      textEl.value = ""; autosize(); closeCommandMenu();
+      showVoices();
+      return;
+    }
     if (!text && pending.length === 0) return;
     const fd = new FormData();
     fd.set("text", text);

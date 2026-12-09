@@ -89,6 +89,17 @@ describe("pickVoice", () => {
     ];
     expect(S.pickVoice(voices, "en").name).toBe("Zoe");
   });
+
+  test("a voice chosen with /voices wins, but only for its own language", () => {
+    const voices = [
+      { name: "Samantha", lang: "en-US", localService: true, voiceURI: "com.apple.voice.compact.en-US.Samantha" },
+      { name: "Zoe", lang: "en-US", localService: true, voiceURI: "com.apple.voice.premium.en-US.Zoe" },
+      { name: "Xander", lang: "nl-NL", localService: true, voiceURI: "com.apple.voice.compact.nl-NL.Xander" },
+    ];
+    expect(S.pickVoice(voices, "en", "com.apple.voice.compact.en-US.Samantha").name).toBe("Samantha");
+    expect(S.pickVoice(voices, "nl", "com.apple.voice.compact.en-US.Samantha").name).toBe("Xander");
+    expect(S.pickVoice(voices, "en", "gone").name).toBe("Zoe");
+  });
 });
 
 function fakeSynth() {

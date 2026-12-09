@@ -98,10 +98,12 @@
     return nl > en ? "nl" : "en";
   }
 
-  /** The best voice for a language from getVoices(). */
-  function pickVoice(voices, lang) {
+  /** The best voice for a language from getVoices(); a chosen voiceURI wins. */
+  function pickVoice(voices, lang, chosenURI) {
     const all = (voices || []).filter((v) => String(v.lang || "").toLowerCase().replace("_", "-").startsWith(lang));
     if (!all.length) return undefined;
+    const chosen = chosenURI && all.find((v) => v.voiceURI === chosenURI);
+    if (chosen) return chosen;
     // iOS names a downloaded voice plainly ("Zoe") and marks its quality only
     // in voiceURI (com.apple.voice.premium.en-US.Zoe), so check both.
     const quality = (v) => {
@@ -118,11 +120,11 @@
    * utterances queued in the synth itself and Chrome cuts long ones off, so
    * the queue is ours and each piece is one sentence.
    */
-  function createSpeaker({ synth, Utterance, fallbackLang = "en", setTimer = setTimeout, clearTimer = clearTimeout }) {
+  function createSpeaker({ synth, Utterance, fallbackLang = "en", chosenVoice = () => undefined, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let turnId = null, raw = "", spoken = 0, lang, hint = "", queue = [], speaking = null, silenced = false;
     let watchdog;
 
-    function voiceFor(l) { return pickVoice(synth.getVoices ? synth.getVoices() : [], l); }
+    function voiceFor(l) { return pickVoice(synth.getVoices ? synth.getVoices() : [], l, chosenVoice(l)); }
 
     function pump() {
       if (speaking || !queue.length || !lang) return;

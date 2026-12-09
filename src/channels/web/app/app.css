@@ -195,3 +195,7 @@ button.icon:disabled { opacity: .4; }
 [data-retro] :is(.appearance button, button.icon, #command-menu) { box-shadow: 3px 3px 0 #100d20; }
 [data-retro] .appearance button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 [data-retro] #composer { border-top: 2px solid var(--line); background: var(--panel); }
+.msg.notice .voice-lang { margin-top: 8px; color: var(--text); font-weight: 600; }
+.msg.notice ul.voices { list-style: none; margin: 4px 0 0; padding: 0; }
+.msg.notice ul.voices li { padding: 6px 0; cursor: pointer; color: var(--text); white-space: normal; }
+.msg.notice ul.voices small { display: block; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
