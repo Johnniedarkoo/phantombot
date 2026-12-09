@@ -846,6 +846,14 @@ export async function* runHarnessProcess(
     if (c.type === "text") replay?.visible("text", c.text);
     else if (c.type === "progress") replay?.visible("progress", c.note);
     if (c.type === "text") {
+      // Text after a tool call is a new paragraph, not a continuation of
+      // the narration before it ("…leave.Sounds like…").
+      if (
+        sawTool && !textAfterLastTool && finalText.length > 0 &&
+        !/\s$/.test(finalText) && !/^\s/.test(c.text)
+      ) {
+        c = { ...c, text: `\n\n${c.text}` };
+      }
       finalText += c.text;
       textAfterLastTool = true;
     }

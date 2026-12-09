@@ -1490,7 +1490,9 @@ describe("runHarnessProcess — post-tool-text guard", () => {
     expect(chunks.some((c) => c.type === "error")).toBe(false);
     const dones = chunks.filter((c) => c.type === "done");
     expect(dones).toHaveLength(1);
-    expect(dones[0].finalText).toBe("narrationthe answer");
+    // Text after a tool call starts a new paragraph.
+    expect(dones[0].finalText).toBe("narration\n\nthe answer");
+    expect(chunks.filter((c) => c.type === "text").map((c) => c.text)).toEqual(["narration", "\n\nthe answer"]);
   });
 
   test("tool round with NO end boundary then completion marker → guard still fires", async () => {
