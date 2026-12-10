@@ -60,6 +60,42 @@ describe("nextChunk", () => {
   });
 });
 
+describe("splitOpening", () => {
+  test("a long opening sentence splits at its first clause break with enough on both sides", () => {
+    const long = "Sure, here is the plan for your day, starting with the dentist at nine and the report after lunch.";
+    expect(S.splitOpening(long)).toEqual([
+      "Sure, here is the plan for your day,",
+      "starting with the dentist at nine and the report after lunch.",
+    ]);
+    expect(S.splitOpening("Short and sweet, really.")).toEqual(["Short and sweet, really."]);
+    const noBreak = "This opening sentence has no clause break anywhere in it at all and just keeps on going.";
+    expect(S.splitOpening(noBreak)).toEqual([noBreak]);
+  });
+
+  test("only the reply's first sentence is split", async () => {
+    const f = fakeSynth();
+    const played: string[] = [];
+    let finishPlay: () => void = () => {};
+    const remote = {
+      handles: (l: string) => l === "en",
+      fetch: async (t: string) => t,
+      play: (a: string) => { played.push(a); return new Promise<void>((r) => (finishPlay = r)); },
+      stop: () => {},
+    };
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, remote, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "plan my day");
+    const second = "After that you could go for a run, take a shower, and then cook something nice for dinner.";
+    sp.update("t1", `Sure, here is the plan for your day, starting with the dentist at nine and the report. ${second}`, true);
+    for (let i = 0; i < 3; i++) { await new Promise((r) => setTimeout(r, 0)); finishPlay(); }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(played).toEqual([
+      "Sure, here is the plan for your day,",
+      "starting with the dentist at nine and the report.",
+      second,
+    ]);
+  });
+});
+
 describe("detectLang", () => {
   test("Dutch and English", () => {
     expect(S.detectLang("Ik herinner je morgen om negen uur aan de tandarts.")).toBe("nl");

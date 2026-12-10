@@ -143,6 +143,9 @@ the app or locking the screen does not stop it: the `<audio>` element keeps
 reading, with lock-screen pause via the Media Session API. A sentence iOS will
 not start in the background waits, and the reply goes on from it when the app
 is back on screen. The device voice pauses in the background.
+The server voice makes a whole piece before any of it plays, so a long first
+sentence (80+ characters) is split at its first clause break: the first audio
+starts about a second sooner and the rest is made while it plays.
 While read-aloud is waiting on or reading a reply, and while hands-free is
 on, the app holds a screen wake lock (`navigator.wakeLock`), so the screen
 does not sleep and hide the app mid-reply. It is released a few seconds after

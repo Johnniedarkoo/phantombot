@@ -57,6 +57,23 @@
   }
 
   /**
+   * A long opening sentence in two at its first clause break, so the first
+   * audio is made (and heard) sooner: a server voice makes a whole piece
+   * before any of it plays, and its time grows with the length.
+   */
+  function splitOpening(sentence) {
+    if (sentence.length < 80) return [sentence];
+    const re = /[,;:–—]\s+/g;
+    for (let m; (m = re.exec(sentence));) {
+      const cut = m.index + 1;
+      if (cut < 25) continue;
+      if (sentence.length - cut < 25) break;
+      return [sentence.slice(0, cut).trim(), sentence.slice(cut).trim()];
+    }
+    return [sentence];
+  }
+
+  /**
    * The next stable piece of a streaming reply: from `from` up to the last
    * sentence end that no later token can change, never inside a code block.
    * With `final` everything left is taken. Returns { text, to }.
@@ -134,6 +151,8 @@
     // In the background (screen locked) only the server voice may go on:
     // a sentence it cannot play waits, paused, for the app to come back.
     let background = false;
+    // The reply's first sentence is queued (and maybe split); see splitOpening.
+    let opened = false;
     function holdForForeground(item) {
       item.audio = undefined; item.ctl = null; // fetch again on return
       queue.unshift(item);
@@ -244,7 +263,7 @@
         this.stop();
         turnId = id; hint = userText || ""; raw = alreadyShown; spoken = alreadyShown.length;
         silenced = false; lang = undefined; segStart = spoken; dropped = [];
-        finalSeen = false; finishedFired = false;
+        finalSeen = false; finishedFired = false; opened = false;
       },
       /** A tool call started: drop what the reply said so far but hasn't read. */
       tool(id) {
@@ -263,7 +282,9 @@
         raw = text;
         const { text: piece, to } = nextChunk(raw, spoken, final);
         spoken = to;
-        queue.push(...sentences(piece).map((text) => ({ text })));
+        const parts = sentences(piece);
+        if (parts.length && !opened) { opened = true; parts.splice(0, 1, ...splitOpening(parts[0])); }
+        queue.push(...parts.map((text) => ({ text })));
         // The answer came before the tools and nothing followed them.
         if (final && dropped.length && !raw.slice(segStart).trim()) {
           queue.push(...dropped.map((text) => ({ text })));
@@ -341,5 +362,5 @@
     };
   }
 
-  root.PBSpeech = { speakableText, sentences, nextChunk, detectLang, pickVoice, createSpeaker, createSilenceDetector, fenceRanges };
+  root.PBSpeech = { speakableText, sentences, splitOpening, nextChunk, detectLang, pickVoice, createSpeaker, createSilenceDetector, fenceRanges };
 })(typeof window !== "undefined" ? window : globalThis);
