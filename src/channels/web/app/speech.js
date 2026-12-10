@@ -131,6 +131,14 @@
     // While paused (app in the background) text keeps queueing; resume() goes
     // on from the sentence that was interrupted. `playing` is that sentence.
     let paused = false, playing = null;
+    // In the background (screen locked) only the server voice may go on:
+    // a sentence it cannot play waits, paused, for the app to come back.
+    let background = false;
+    function holdForForeground(item) {
+      item.audio = undefined; item.ctl = null; // fetch again on return
+      queue.unshift(item);
+      playing = null; speaking = null; paused = true;
+    }
     // Text written before a tool call is narration ("Let me check…"): it is
     // dropped, not read. `segStart` is where the text after the last tool
     // call begins; `dropped` is the last narration, read after all if the
@@ -159,6 +167,7 @@
       if (!queue.length) { maybeFinished(); return; }
       if (paused || speaking || !lang) return;
       if (remote && remote.handles(lang)) return pumpRemote();
+      if (background) { paused = true; return; }
       speakLocal(queue.shift().text);
     }
 
@@ -179,10 +188,13 @@
       const finish = () => { if (speaking === token) { speaking = null; pump(); } };
       item.audio.then((audio) => {
         if (speaking !== token) return;
-        if (!audio) { speaking = null; speakLocal(item.text); return; }
+        if (!audio) { speaking = null; if (background) holdForForeground(item); else speakLocal(item.text); return; }
         // play() resolving false means it could not play: say it with the device voice.
         Promise.resolve(remote.play(audio)).then((ok) => {
-          if (ok === false && speaking === token) { speaking = null; speakLocal(item.text); }
+          if (ok === false && speaking === token) {
+            speaking = null;
+            if (background) holdForForeground(item); else speakLocal(item.text);
+          }
           else finish();
         }, finish);
       });
@@ -271,8 +283,14 @@
         try { synth.cancel(); } catch { /* ignore */ }
         try { remote?.stop(); } catch { /* ignore */ }
       },
+      /**
+       * The app is in the background but the server voice may keep reading;
+       * anything else waits there for resume().
+       */
+      setBackground(v) { background = !!v; },
       /** Back in the foreground: go on from where pause() stopped. */
       resume() {
+        background = false;
         if (!paused) return;
         paused = false;
         if (!silenced) pump();

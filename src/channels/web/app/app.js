@@ -238,10 +238,22 @@
         player.onloadedmetadata = () => { if (Number.isFinite(player.duration)) arm(player.duration * 1000 + 3000); };
         arm(20000);
         player.src = url;
+        showNowPlaying();
         player.play().catch((e) => finish(false, `play() ${e?.name || e}`));
       }),
       stop: () => { try { player.pause(); } catch { /* not playing */ } },
     };
+    // Lock-screen controls while the persona's voice reads: pause stops it.
+    let nowPlayingSet = false;
+    function showNowPlaying() {
+      const ms = navigator.mediaSession;
+      if (!ms || nowPlayingSet) return;
+      nowPlayingSet = true;
+      try {
+        if (typeof MediaMetadata === "function") ms.metadata = new MediaMetadata({ title: info.persona || "PhantomBot", artist: "Reading a reply" });
+        for (const action of ["pause", "stop"]) ms.setActionHandler(action, () => speaker.stop());
+      } catch { /* unsupported action */ }
+    }
     let unlockReported = false, unlocking = null;
     /** Start the player once inside a gesture so iOS lets it play later. */
     const unlockAudio = () => {
@@ -283,14 +295,22 @@
     }
     // Voices load late on some browsers; asking early starts the load.
     synth.getVoices?.();
-    // iOS keeps talking into a backgrounded PWA or stops at random: pause on
-    // leaving, and go on from the interrupted sentence on coming back.
+    // Leaving the app (or locking the screen): the persona's server voice
+    // keeps reading through the <audio> element, like a podcast app; a
+    // sentence it cannot play there waits. The device voice is unreliable in
+    // a backgrounded PWA (iOS keeps talking or stops at random), so it pauses.
+    // Either way the reply goes on from the waiting sentence on coming back.
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
-        speaker.pause();
-        // Unlock again on the next tap: iOS may suspend the player meanwhile.
-        unlocked = false; playerUnlocked = false;
-      } else if (on) {
+        unlocked = false;
+        if (on && serverVoice && playerUnlocked) speaker.setBackground(true);
+        else {
+          speaker.pause();
+          // Unlock again on the next tap: iOS may suspend the player meanwhile.
+          playerUnlocked = false;
+        }
+      } else if (!on) speaker.setBackground(false);
+      else {
         if (!rec) setAudioSession("playback");
         speaker.resume();
       }

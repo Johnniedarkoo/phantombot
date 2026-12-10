@@ -240,6 +240,36 @@ describe("createSpeaker", () => {
     expect(g.spoken[0].lang).toBe("nl-NL");
   });
 
+  test("in the background the server voice keeps reading; what it cannot play waits for the app", async () => {
+    const f = fakeSynth();
+    const played: string[] = [];
+    let finishPlay: (ok?: boolean) => void = () => {};
+    const remote = {
+      handles: (l: string) => l === "en",
+      fetch: async (t: string) => `audio:${t}`,
+      play: (a: string) => { played.push(a); return new Promise<boolean | void>((r) => (finishPlay = r)); },
+      stop: () => {},
+    };
+    const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, remote, setTimer: f.setTimer, clearTimer: f.clearTimer });
+    sp.begin("t1", "plan my day");
+    sp.update("t1", "First the dentist at nine. Then the report after lunch. Then groceries on the way home.", true);
+    await new Promise((r) => setTimeout(r, 0));
+    sp.setBackground(true); // screen locked mid-sentence: no pause
+    finishPlay();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(played).toEqual(["audio:First the dentist at nine.", "audio:Then the report after lunch."]);
+    finishPlay(false); // iOS refused the next one in the background
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.spoken.length).toBe(0); // not handed to the device voice
+    expect(played.length).toBe(2);
+    sp.resume(); // back on screen: the refused sentence again, then the rest
+    await new Promise((r) => setTimeout(r, 0));
+    expect(played[2]).toBe("audio:Then the report after lunch.");
+    finishPlay();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(played[3]).toBe("audio:Then groceries on the way home.");
+  });
+
   test("an unclear English opening is not read in the language of a Dutch question", () => {
     const f = fakeSynth();
     const sp = S.createSpeaker({ synth: f.synth, Utterance: f.Utterance, setTimer: f.setTimer, clearTimer: f.clearTimer, fallbackLang: "nl" });

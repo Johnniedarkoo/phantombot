@@ -138,7 +138,11 @@ code fence; picks `nl-NL` or `en-US` per reply from function words (falling
 back to the user's message, then the browser language); and keeps its own
 one-utterance queue because iOS drops synth-queued utterances and Chrome cuts
 long ones. iOS needs a gesture per launch, so the toggle, any tap and every
-send call `speak()` once silently; backgrounding the app stops speech.
+send call `speak()` once silently. With the persona's server voice, leaving
+the app or locking the screen does not stop it: the `<audio>` element keeps
+reading, with lock-screen pause via the Media Session API. A sentence iOS will
+not start in the background waits, and the reply goes on from it when the app
+is back on screen. The device voice pauses in the background.
 While read-aloud is waiting on or reading a reply, and while hands-free is
 on, the app holds a screen wake lock (`navigator.wakeLock`), so the screen
 does not sleep and hide the app mid-reply. It is released a few seconds after
