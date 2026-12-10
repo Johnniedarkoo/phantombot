@@ -195,7 +195,7 @@
   const speech = (() => {
     const btn = $("speak");
     const synth = window.speechSynthesis;
-    const noop = { on: false, enable() {}, begin() {}, update() {}, tool() {}, stop() {}, say() {}, turnId: null, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
+    const noop = { on: false, enable() {}, begin() {}, update() {}, tool() {}, stop() {}, say() {}, turnId: null, speaking: false, unlockIfOn: () => Promise.resolve(), isOn: () => false, voices: () => [], choose() {}, setServerVoice() {}, serverVoice: false };
     if (!synth || !window.SpeechSynthesisUtterance || !window.PBSpeech) return noop;
     const chosenVoice = (lang) => { try { return localStorage.getItem(`voice.${lang}`) || undefined; } catch { return undefined; } };
     // The persona's own voice, synthesized on the server (English only). It
@@ -315,6 +315,8 @@
       stop: () => speaker.stop(),
       /** The turn the speaker is reading, if any. */
       get turnId() { return speaker.turnId; },
+      /** A sentence is playing right now. */
+      get speaking() { return speaker.speaking; },
       /** Read one message aloud now (the ▶ button), read-aloud on or off. */
       say: (text) => {
         if (!unlocked) { speaker.unlock(); unlocked = true; }
@@ -1200,6 +1202,33 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { press = null; finishRecording("cancel"); closeMeter(); }
   });
+
+  // Keep the screen on while a reply is being read aloud or hands-free is
+  // on: a screen that goes to sleep hides the app, and that stops the voice.
+  let wakeLock = null, wakePending = false, wakeRefused = false, wakeIdleSince = 0;
+  const WAKE_GRACE_MS = 5000; // between sentences and before the mic opens
+  function syncWake() {
+    if (!navigator.wakeLock) return;
+    if (document.hidden) wakeRefused = false; // the system drops the lock; ask again on return
+    const active = handsFree || (speech.isOn() && busy) || speech.speaking;
+    const now = Date.now();
+    if (active) wakeIdleSince = 0;
+    else if (!wakeIdleSince) wakeIdleSince = now;
+    const want = !document.hidden && (active || now - wakeIdleSince < WAKE_GRACE_MS);
+    if (want && !wakeLock && !wakePending && !wakeRefused) {
+      wakePending = true;
+      navigator.wakeLock.request("screen").then((lock) => {
+        wakeLock = lock;
+        lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
+      }, (e) => { wakeRefused = true; clientLog("wake lock refused", e?.name || String(e)); })
+        .finally(() => { wakePending = false; });
+    } else if (!want && wakeLock) {
+      const lock = wakeLock; wakeLock = null;
+      lock.release().catch(() => {});
+    }
+  }
+  setInterval(syncWake, 1000);
+  document.addEventListener("visibilitychange", syncWake);
 
   // The server pushes a reply that finishes while the app is off screen.
   function reportPresence() {

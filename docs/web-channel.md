@@ -139,6 +139,10 @@ back to the user's message, then the browser language); and keeps its own
 one-utterance queue because iOS drops synth-queued utterances and Chrome cuts
 long ones. iOS needs a gesture per launch, so the toggle, any tap and every
 send call `speak()` once silently; backgrounding the app stops speech.
+While read-aloud is waiting on or reading a reply, and while hands-free is
+on, the app holds a screen wake lock (`navigator.wakeLock`), so the screen
+does not sleep and hide the app mid-reply. It is released a few seconds after
+the reply has been read.
 
 ## 7. Proactive messages / web push (milestone 2, built)
 
