@@ -144,6 +144,16 @@ on, the app holds a screen wake lock (`navigator.wakeLock`), so the screen
 does not sleep and hide the app mid-reply. It is released a few seconds after
 the reply has been read.
 
+Status dot (built): the dot after the persona name is green when the app is
+connected and every server behind a reply is up, yellow when voice input or
+output is down, and red when the app is disconnected or the model is down.
+Tapping it lists each check. `GET /api/status` probes `model_status_url` from
+`[channels.web]` (a URL that answers 2xx while the model server is up, such as
+llama.cpp's `/health`) and, for a local keyless OpenAI-compatible voice
+endpoint, its `/models`: reachable means voice input is up, and voice output
+is up when the TTS model is in the list. The app checks on connect, on coming
+back on screen and every minute.
+
 ## 7. Proactive messages / web push (milestone 2, built)
 
 - The app's bell button asks for notification permission (iOS only prompts

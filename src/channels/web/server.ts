@@ -9,6 +9,7 @@
  *   POST /api/voice           multipart: audio → transcript → turn
  *                             (`mode=transcribe`: transcript only, no turn)
  *   POST /api/speech          JSON { text } → one sentence as audio (configured TTS)
+ *   GET  /api/status          { checks: [{ name, ok }] }: model and voice servers up?
  *   POST /api/clientlog       JSON { event, detail } → one line in the daemon log
  *   POST /api/presence        JSON { visible } → whether the app is on screen
  *   POST /api/stop            abort the turn in flight
@@ -117,11 +118,16 @@ export interface WebServerInput {
   synthesizeImpl?: typeof synthesize;
   ttsSupportImpl?: typeof ttsSupport;
   pushFetch?: PushFetch;
+  /** Test seam for the /api/status probes. */
+  statusFetch?: typeof fetch;
   /** Port override (tests pass 0 for an ephemeral port). */
   port?: number;
   /** Called once the socket is listening, with the bound port. */
   onListening?: (port: number) => void;
 }
+
+/** How long one /api/status probe may take. */
+const STATUS_TIMEOUT_MS = 3000;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -141,6 +147,46 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
   const doSttSupport = input.sttSupportImpl ?? sttSupport;
   const doSynthesize = input.synthesizeImpl ?? synthesize;
   const doTtsSupport = input.ttsSupportImpl ?? ttsSupport;
+  const doStatusFetch = input.statusFetch ?? fetch;
+
+  /** GET a URL with a short deadline: did it answer 2xx, and with what JSON. */
+  async function probe(url: string): Promise<{ ok: boolean; body?: unknown }> {
+    try {
+      const r = await doStatusFetch(url, { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) });
+      const body: unknown = await r.json().catch(() => undefined);
+      return { ok: r.ok, body };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  /**
+   * Are the servers behind a reply up? The model's health URL when one is
+   * configured, and a local (keyless) OpenAI-compatible voice endpoint's
+   * `/models`: reachable means voice input works; voice output needs its
+   * model in that list when the endpoint returns one.
+   */
+  async function backendStatus(): Promise<{ checks: { name: string; ok: boolean }[] }> {
+    const checks: { name: string; ok: boolean }[] = [];
+    const modelUrl = input.settings.modelStatusUrl;
+    const oc = input.config.voice.provider === "openai-compatible" && input.config.voice.openaiCompatible?.keyEnv === ""
+      ? input.config.voice.openaiCompatible
+      : undefined;
+    const [model, voice, stt, tts] = await Promise.all([
+      modelUrl ? probe(modelUrl) : undefined,
+      oc ? probe(`${oc.baseUrl.replace(/\/+$/, "")}/models`) : undefined,
+      doSttSupport(input.config),
+      doTtsSupport(input.config),
+    ]);
+    if (model) checks.push({ name: "model", ok: model.ok });
+    if (voice && stt.ok) checks.push({ name: "voice input", ok: voice.ok });
+    if (voice && tts.ok) {
+      const data = (voice.body as { data?: unknown } | undefined)?.data;
+      const ids = Array.isArray(data) ? data.map((m) => (m as { id?: unknown })?.id) : undefined;
+      checks.push({ name: "voice output", ok: voice.ok && (!ids || ids.includes(oc!.ttsModel)) });
+    }
+    return { checks };
+  }
 
   /** Read-aloud with the persona's own voice: one short piece of a reply. */
   async function speech(req: Request): Promise<Response> {
@@ -462,6 +508,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
           maxImageBytes: MAX_IMAGE_BYTES,
         });
       }
+      if (req.method === "GET" && path === "/api/status") return json(await backendStatus());
       if (req.method === "GET" && path === "/api/history") {
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 60));
         return json({ messages: await session.history(limit) });

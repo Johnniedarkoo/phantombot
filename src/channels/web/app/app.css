@@ -64,6 +64,8 @@ header {
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.on { background: var(--ok); }
 .dot.off { background: var(--danger); }
+.dot.warn { background: var(--accent); }
+button.dot { padding: 0; border: 0; margin: 0 0 0 2px; cursor: pointer; box-sizing: content-box; outline-offset: 3px; }
 .appearance { display: flex; flex: none; gap: 5px; }
 .appearance button {
   min-width: 44px; min-height: 36px; padding: 0 8px;

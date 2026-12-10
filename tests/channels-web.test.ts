@@ -668,3 +668,75 @@ describe("sttFileName", () => {
     expect(sttFileName("")).toBe("voice.ogg");
   });
 });
+
+describe("GET /api/status", () => {
+  const voiceConfig = () => ({
+    ...config(),
+    voice: {
+      provider: "openai-compatible",
+      sttTimeoutMs: 5_000,
+      openaiCompatible: { baseUrl: "http://voice.test/v1/", keyEnv: "", sttModel: "stt", ttsModel: "tts", voice: "v", speed: 1 },
+    },
+  }) as unknown as Config;
+
+  function statusHandler(routes: Record<string, () => Response>) {
+    const asked: string[] = [];
+    const statusFetch = (async (url: string) => {
+      asked.push(url);
+      const r = routes[url];
+      if (!r) throw new Error("connection refused");
+      return r();
+    }) as unknown as typeof fetch;
+    const h = createWebHandler({
+      config: voiceConfig(),
+      persona: "tester",
+      agentDir: join(workdir, "personas", "tester"),
+      harnesses: [],
+      memory,
+      settings: { ...settings, modelStatusUrl: "http://model.test/health" },
+      runTurnImpl: scripted([]).run,
+      statusFetch,
+    });
+    return { h, asked };
+  }
+
+  test("all up: model health and the voice model list", async () => {
+    const { h, asked } = statusHandler({
+      "http://model.test/health": () => Response.json({ status: "ok" }),
+      "http://voice.test/v1/models": () => Response.json({ data: [{ id: "stt" }, { id: "tts" }] }),
+    });
+    const r = await h(req("/api/status"), LOOP);
+    expect(await r.json()).toEqual({
+      checks: [
+        { name: "model", ok: true },
+        { name: "voice input", ok: true },
+        { name: "voice output", ok: true },
+      ],
+    });
+    expect(asked.sort()).toEqual(["http://model.test/health", "http://voice.test/v1/models"]);
+  });
+
+  test("model unreachable, and voice output missing from the list", async () => {
+    const { h } = statusHandler({
+      "http://voice.test/v1/models": () => Response.json({ data: [{ id: "stt" }] }),
+    });
+    const r = await h(req("/api/status"), LOOP);
+    expect(((await r.json()) as { checks: unknown[] }).checks).toEqual([
+      { name: "model", ok: false },
+      { name: "voice input", ok: true },
+      { name: "voice output", ok: false },
+    ]);
+  });
+
+  test("no model URL and no voice: nothing to check", async () => {
+    const h = handlerWith(scripted([]).run, { statusFetch: () => { throw new Error("not called"); } });
+    const r = await h(req("/api/status"), LOOP);
+    expect(await r.json()).toEqual({ checks: [] });
+  });
+
+  test("model_status_url is parsed and must be http(s)", () => {
+    expect(buildWebChannelConfig({ allowed_logins: ["o@github"], model_status_url: "http://127.0.0.1:8080/health" })?.modelStatusUrl)
+      .toBe("http://127.0.0.1:8080/health");
+    expect(() => buildWebChannelConfig({ allowed_logins: ["o@github"], model_status_url: "127.0.0.1:8080" })).toThrow();
+  });
+});

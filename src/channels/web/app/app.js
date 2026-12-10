@@ -602,6 +602,33 @@
     paint();
   }
 
+  // ---------- status dot ----------
+  // Green: connected and every server behind a reply is up. Yellow: the
+  // voice is down. Red: no connection, or the model is down. Tap for details.
+  let connected = false, checks = [];
+  function showStatus() {
+    const down = checks.filter((c) => !c.ok).map((c) => c.name);
+    connEl.className = "dot " + (!connected || down.includes("model") ? "off" : down.length ? "warn" : "on");
+    const label = !connected ? "Not connected" : down.length ? `Down: ${down.join(", ")}` : "Connected, all servers up";
+    connEl.setAttribute("aria-label", label); connEl.title = label;
+  }
+  let checking = null;
+  function checkStatus() {
+    if (checking || document.hidden) return checking;
+    checking = fetch("api/status").then((r) => (r.ok ? r.json() : null)).then((s) => {
+      if (s && Array.isArray(s.checks)) checks = s.checks;
+    }, () => {}).finally(() => { checking = null; showStatus(); });
+    return checking;
+  }
+  connEl.addEventListener("click", async () => {
+    await checkStatus();
+    const lines = [connected ? "Connected." : "Not connected to the bot."];
+    for (const c of checks) lines.push(`${c.name[0].toUpperCase()}${c.name.slice(1)}: ${c.ok ? "up" : "down"}`);
+    toast(lines.join(" · "), 5000);
+  });
+  setInterval(checkStatus, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkStatus(); });
+
   // ---------- events ----------
   function connect() {
     const es = new EventSource("api/events");
@@ -614,8 +641,8 @@
         else apply(data);
       });
     }
-    es.onopen = () => connEl.className = "dot on";
-    es.onerror = () => connEl.className = "dot off";
+    es.onopen = () => { connected = true; showStatus(); checkStatus(); };
+    es.onerror = () => { connected = false; showStatus(); };
     es.addEventListener("snapshot", async (e) => {
       const { turn } = JSON.parse(e.data);
       if (!pendingEvents && turn && current?.turnId === turn.turnId) {

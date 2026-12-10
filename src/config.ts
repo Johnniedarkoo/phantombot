@@ -1030,6 +1030,11 @@ export interface WebChannelSettings {
   pushNotifications?: boolean;
   /** VAPID `sub` claim (mailto: or https: contact). Default https://phantombot.bot. */
   pushSubject?: string;
+  /**
+   * `model_status_url`: a URL that answers 2xx while the model server is up
+   * (llama.cpp: `http://127.0.0.1:8080/health`). The app's status dot checks it.
+   */
+  modelStatusUrl?: string;
 }
 
 export const DEFAULT_WEB_PORT = 7790;
@@ -1892,6 +1897,10 @@ export function buildWebChannelConfig(raw: unknown): WebChannelSettings | undefi
   if (pushSubject && !/^(mailto:|https:\/\/)/.test(pushSubject)) {
     throw new Error(`[channels.web] push_subject must start with mailto: or https://, got "${pushSubject}"`);
   }
+  const modelStatusUrl = asString(raw.model_status_url)?.trim();
+  if (modelStatusUrl && !/^https?:\/\//.test(modelStatusUrl)) {
+    throw new Error(`[channels.web] model_status_url must start with http:// or https://, got "${modelStatusUrl}"`);
+  }
   return {
     host: host === "localhost" ? "127.0.0.1" : host,
     port,
@@ -1899,6 +1908,7 @@ export function buildWebChannelConfig(raw: unknown): WebChannelSettings | undefi
     ...(appDir ? { appDir } : {}),
     ...(raw.push_notifications === true ? { pushNotifications: true } : {}),
     ...(pushSubject ? { pushSubject } : {}),
+    ...(modelStatusUrl ? { modelStatusUrl } : {}),
   };
 }
 
