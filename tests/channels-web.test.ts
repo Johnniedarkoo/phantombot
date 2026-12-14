@@ -679,7 +679,7 @@ describe("GET /api/status", () => {
     },
   }) as unknown as Config;
 
-  function statusHandler(routes: Record<string, () => Response>) {
+  function statusHandler(routes: Record<string, () => Response>, route: "llamacpp" | "basalt" | "deferred" = "llamacpp") {
     const asked: string[] = [];
     const statusFetch = (async (url: string) => {
       asked.push(url);
@@ -696,6 +696,7 @@ describe("GET /api/status", () => {
       settings: { ...settings, modelStatusUrl: "http://model.test/health" },
       runTurnImpl: scripted([]).run,
       statusFetch,
+      launcherRoute: async () => route,
     });
     return { h, asked };
   }
@@ -726,6 +727,16 @@ describe("GET /api/status", () => {
       { name: "voice input", ok: true },
       { name: "voice output", ok: false },
     ]);
+  });
+
+  test("Launcher's Basalt ownership stands in for the llama.cpp model URL", async () => {
+    const voice = { "http://voice.test/v1/models": () => Response.json({ data: [{ id: "stt" }, { id: "tts" }] }) };
+    for (const [route, ok] of [["basalt", true], ["deferred", false]] as const) {
+      const { h, asked } = statusHandler(voice, route);
+      const r = await h(req("/api/status"), LOOP);
+      expect(((await r.json()) as { checks: { name: string; ok: boolean }[] }).checks[0]).toEqual({ name: "model", ok });
+      expect(asked).not.toContain("http://model.test/health");
+    }
   });
 
   test("no model URL and no voice: nothing to check", async () => {

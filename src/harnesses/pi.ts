@@ -46,7 +46,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { access, constants, mkdir, readFile } from "node:fs/promises";
+import { access, constants, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   Harness,
@@ -87,6 +87,7 @@ import {
   type ReasoningReplayConfig,
 } from "./reasoningReplay.ts";
 import { xdgDataHome } from "../config.ts";
+import { launcherInferenceRoute } from "../lib/launcherBackend.ts";
 import {
   embeddedPiChildEnv,
   embeddedPiCommand,
@@ -204,33 +205,6 @@ export function piModelMatchesRouting(
 
 const BASALT_MODEL = "ista-dflash2:high";
 
-async function launcherInferenceRoute(): Promise<"llamacpp" | "basalt" | "deferred"> {
-  const config = await readFile(join(xdgDataHome(), "phantombot", "launcher-backend.txt"), "utf8")
-    .catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    });
-  if (config === undefined) return "llamacpp";
-  try {
-    const raw = await readFile(config.trim(), "utf8");
-    const state = JSON.parse(raw);
-    if (state.phase !== "ready" || !Number.isSafeInteger(state.controller_pid) || state.controller_pid <= 0) {
-      return "deferred";
-    }
-    try {
-      process.kill(state.controller_pid, 0);
-    } catch (error) {
-      // EPERM: the controller exists but denies signal access (e.g. started by Launcher).
-      if ((error as NodeJS.ErrnoException).code !== "EPERM") return "deferred";
-    }
-    const response = await fetch("http://127.0.0.1:18753/health", { signal: AbortSignal.timeout(1500) });
-    if (!response.ok) return "deferred";
-    const health = await response.json() as { loaded?: boolean; model?: string; max_context?: number };
-    return health.loaded && health.model === "ista-dflash2" && health.max_context === 262144 ? "basalt" : "deferred";
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "llamacpp" : "deferred";
-  }
-}
 
 export class PiHarness implements Harness {
   readonly id: string;

@@ -31,6 +31,7 @@ import type { Config, WebChannelSettings } from "../../config.ts";
 import type { Harness, HarnessChunk } from "../../harnesses/types.ts";
 import { sttSupport, synthesize, transcribe, ttsSupport } from "../../lib/audio.ts";
 import type { WriteSink } from "../../lib/io.ts";
+import { launcherInferenceRoute } from "../../lib/launcherBackend.ts";
 import { log } from "../../lib/logger.ts";
 import { DEFAULT_STT_TIMEOUT_MS } from "../../lib/voice.ts";
 import type { MemoryStore } from "../../memory/store.ts";
@@ -120,6 +121,8 @@ export interface WebServerInput {
   pushFetch?: PushFetch;
   /** Test seam for the /api/status probes. */
   statusFetch?: typeof fetch;
+  /** Test seam for the Server Launcher backend route. */
+  launcherRoute?: () => Promise<"llamacpp" | "basalt" | "deferred">;
   /** Port override (tests pass 0 for an ephemeral port). */
   port?: number;
   /** Called once the socket is listening, with the bound port. */
@@ -161,6 +164,18 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
   }
 
   /**
+   * The model check follows Server Launcher: while Basalt owns the GPU the
+   * configured (llama.cpp) URL is down by design, so Basalt's readiness
+   * stands in for it, and a transition reports not ok.
+   */
+  async function modelProbe(url: string): Promise<{ ok: boolean }> {
+    const route = await (input.launcherRoute ?? launcherInferenceRoute)().catch(() => "deferred" as const);
+    if (route === "basalt") return { ok: true };
+    if (route === "deferred") return { ok: false };
+    return probe(url);
+  }
+
+  /**
    * Are the servers behind a reply up? The model's health URL when one is
    * configured, and a local (keyless) OpenAI-compatible voice endpoint's
    * `/models`: reachable means voice input works; voice output needs its
@@ -173,7 +188,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       ? input.config.voice.openaiCompatible
       : undefined;
     const [model, voice, stt, tts] = await Promise.all([
-      modelUrl ? probe(modelUrl) : undefined,
+      modelUrl ? modelProbe(modelUrl) : undefined,
       oc ? probe(`${oc.baseUrl.replace(/\/+$/, "")}/models`) : undefined,
       doSttSupport(input.config),
       doTtsSupport(input.config),
