@@ -32,11 +32,18 @@ export function parsePiModelStatus(value: unknown): ModelStatus | undefined {
   return undefined;
 }
 
+/** Local llama.cpp-compatible providers that stream `prompt_progress`. */
+const PROGRESS_PROVIDERS = new Set(["llamacpp", "basalt"]);
+
 /** The native Pi JSON child emits only the status, before normalizing away
  * llama.cpp's vendor-specific fields. Keep provider frames off stdout. */
 export function piModelStatusExtension(pi: ExtensionAPI, writeJsonLine: (line: string) => void): void {
   let phase: ModelStatus["phase"] | undefined;
   let lastSentAt = 0;
+  // Basalt sends decode timings only in its final chunk; it streams about one
+  // token per delta, so estimate the live rate from deltas over time.
+  let decodeStart: number | undefined;
+  let decodeDeltas = 0;
   const publish = (status: ModelStatus) => {
     const now = performance.now();
     if (status.phase === phase && now - lastSentAt < 250) return;
@@ -46,14 +53,16 @@ export function piModelStatusExtension(pi: ExtensionAPI, writeJsonLine: (line: s
   };
   pi.on("before_provider_request", (event, ctx) => {
     const payload = record(event.payload);
-    if (ctx.model?.provider !== "llamacpp" || ctx.model.api !== "openai-completions" ||
+    if (!PROGRESS_PROVIDERS.has(ctx.model?.provider ?? "") || ctx.model?.api !== "openai-completions" ||
       payload?.model !== ctx.model.id || payload.stream !== true) return;
     phase = undefined;
+    decodeStart = undefined;
+    decodeDeltas = 0;
     publish({ phase: "waiting" });
     return { ...payload, return_progress: true, timings_per_token: true };
   });
   pi.on("provider_stream_event", (event) => {
-    if (event.provider !== "llamacpp" || event.api !== "openai-completions") return;
+    if (!PROGRESS_PROVIDERS.has(event.provider) || event.api !== "openai-completions") return;
     const data = record(event.data);
     const progress = record(data?.prompt_progress);
     if (progress) {
@@ -71,10 +80,14 @@ export function piModelStatusExtension(pi: ExtensionAPI, writeJsonLine: (line: s
       : delta?.reasoning_content || delta?.reasoning || delta?.reasoning_text ? "thinking"
       : delta?.tool_calls ? "tool-call" : undefined;
     if (!nextPhase) return;
-    const status = parsePiModelStatus({
-      phase: nextPhase,
-      tokensPerSecond: record(data?.timings)?.predicted_per_second,
-    });
+    const now = performance.now();
+    if (decodeStart === undefined) decodeStart = now;
+    else decodeDeltas++;
+    const reported = record(data?.timings)?.predicted_per_second;
+    const estimated = event.provider === "basalt" && now - decodeStart >= 200
+      ? decodeDeltas * 1000 / (now - decodeStart)
+      : undefined;
+    const status = parsePiModelStatus({ phase: nextPhase, tokensPerSecond: reported ?? estimated });
     if (status) publish(status);
   });
 }
