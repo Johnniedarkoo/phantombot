@@ -46,7 +46,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { access, constants, mkdir } from "node:fs/promises";
+import { access, constants, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   Harness,
@@ -202,6 +202,31 @@ export function piModelMatchesRouting(
   );
 }
 
+const BASALT_MODEL = "ista-dflash2:high";
+
+async function launcherInferenceRoute(): Promise<"llamacpp" | "basalt" | "deferred"> {
+  const config = await readFile(join(xdgDataHome(), "phantombot", "launcher-backend.txt"), "utf8")
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+  if (config === undefined) return "llamacpp";
+  try {
+    const raw = await readFile(config.trim(), "utf8");
+    const state = JSON.parse(raw);
+    if (state.phase !== "ready" || !Number.isSafeInteger(state.controller_pid) || state.controller_pid <= 0) {
+      return "deferred";
+    }
+    process.kill(state.controller_pid, 0);
+    const response = await fetch("http://127.0.0.1:18753/health", { signal: AbortSignal.timeout(1500) });
+    if (!response.ok) return "deferred";
+    const health = await response.json() as { loaded?: boolean; model?: string; max_context?: number };
+    return health.loaded && health.model === "ista-dflash2" && health.max_context === 262144 ? "basalt" : "deferred";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "llamacpp" : "deferred";
+  }
+}
+
 export class PiHarness implements Harness {
   readonly id: string;
   private resolvedModel?: PiModel;
@@ -308,6 +333,18 @@ export class PiHarness implements Harness {
   }
 
   async *invoke(req: HarnessRequest): AsyncGenerator<HarnessChunk> {
+    const configuredRouting = this.routing();
+    const followsLauncher = configuredRouting?.provider === "llamacpp";
+    const backend = followsLauncher ? await launcherInferenceRoute().catch(() => "deferred" as const) : undefined;
+    if (backend === "deferred" || (backend && req.execution?.provider && req.execution.provider !== backend)) {
+      yield { type: "error", recoverable: false, error: "The inference backend is switching or recovering. Please retry after Launcher reports ready." };
+      return;
+    }
+    const basalt = backend === "basalt";
+    if (basalt && req.imagePaths?.length) {
+      yield { type: "error", recoverable: false, error: "The Basalt route is text-only. Select llama.cpp for image input." };
+      return;
+    }
     const imageArgs: string[] = [];
     if (this.config.mode === "native" && req.imagePaths?.length) {
       const { detectSupportedImageMimeTypeFromFile } = await import("@earendil-works/pi-coding-agent");
@@ -421,7 +458,9 @@ export class PiHarness implements Harness {
     // same snapshot.
     const spawnEnv = await harnessSpawnEnv(req.persona);
 
-    const routing = this.routing();
+    const routing = basalt
+      ? { ...configuredRouting, provider: "basalt", primaryModel: BASALT_MODEL, codingModel: BASALT_MODEL, imageModel: undefined }
+      : configuredRouting;
     const primaryModel = routing?.primaryModel;
     const codingModel = routing?.codingModel;
     // A continuation must use the identity selected for the interrupted
@@ -599,7 +638,7 @@ export class PiHarness implements Harness {
     // "No API key found" from an empty store. copyNativeKeys (startup/doctor)
     // is what keeps this path rare: it copies the legacy key into the vault
     // before anything depends on native.
-    const piApiKey = this.config.mode !== "native" || routing?.useLocalConfig
+    const piApiKey = basalt || this.config.mode !== "native" || routing?.useLocalConfig
       ? undefined
       : spawnEnv[this.config.apiKeyEnv ?? ENV_PI_API_KEY]?.trim();
     // Local llama.cpp routers commonly run without authentication. Pi's
@@ -684,7 +723,7 @@ export class PiHarness implements Harness {
     const childEnv = { ...withPersonaEnv(spawnEnv, req.persona, req.conversation, req.turnId, req.scratchDir) };
     if (req.streamModelStatus && this.config.mode === "native") childEnv[ENV_PI_MODEL_STATUS] = "1";
     else delete childEnv[ENV_PI_MODEL_STATUS];
-    if (this.config.llamacppSlots) childEnv[ENV_LLAMACPP_SLOT] = llamacppSlotRole(req);
+    if (this.config.llamacppSlots && !basalt) childEnv[ENV_LLAMACPP_SLOT] = llamacppSlotRole(req);
     else delete childEnv[ENV_LLAMACPP_SLOT];
     if (
       this.config.mode === "host" &&
@@ -860,6 +899,10 @@ export class PiHarness implements Harness {
       this: PiHarness,
       model: string | undefined,
     ): AsyncGenerator<HarnessChunk> {
+      if (followsLauncher && await launcherInferenceRoute().catch(() => "deferred") !== backend) {
+        yield { type: "error", recoverable: false, error: "Launcher changed backend before inference started. Please retry the turn." };
+        return;
+      }
       const args = buildArgs(model);
       const command = [...this.command(), ...args];
       invocationNumber++;
