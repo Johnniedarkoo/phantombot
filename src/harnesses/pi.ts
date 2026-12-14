@@ -217,7 +217,12 @@ async function launcherInferenceRoute(): Promise<"llamacpp" | "basalt" | "deferr
     if (state.phase !== "ready" || !Number.isSafeInteger(state.controller_pid) || state.controller_pid <= 0) {
       return "deferred";
     }
-    process.kill(state.controller_pid, 0);
+    try {
+      process.kill(state.controller_pid, 0);
+    } catch (error) {
+      // EPERM: the controller exists but denies signal access (e.g. started by Launcher).
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") return "deferred";
+    }
     const response = await fetch("http://127.0.0.1:18753/health", { signal: AbortSignal.timeout(1500) });
     if (!response.ok) return "deferred";
     const health = await response.json() as { loaded?: boolean; model?: string; max_context?: number };
