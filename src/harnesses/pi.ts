@@ -649,7 +649,7 @@ export class PiHarness implements Harness {
       this.config.mode === "native" &&
       !routing?.useLocalConfig &&
       provider &&
-      providerNeedsApiKey(provider) &&
+      !basalt && providerNeedsApiKey(provider) &&
       !piApiKey
     ) {
       const secret = this.config.apiKeyEnv ?? ENV_PI_API_KEY;
