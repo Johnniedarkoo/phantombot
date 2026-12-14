@@ -424,7 +424,7 @@ export class PiHarness implements Harness {
         baseArgs.push("--extension", managedExtDir);
       }
       const dynamicContextExtDir = dynamicContextExtensionDir();
-      if (existsSync(dynamicContextExtDir)) {
+      if (!basalt && existsSync(dynamicContextExtDir)) {
         baseArgs.push("--extension", dynamicContextExtDir);
       }
     }
