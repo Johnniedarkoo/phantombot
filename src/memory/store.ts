@@ -133,6 +133,11 @@ export interface AppendTurnInput {
   role: Role;
   text: string;
   /**
+   * When the row happened. Defaults to the write time. A turn pair is written
+   * when the reply finishes, so the user row passes the turn's start time.
+   */
+  createdAt?: Date;
+  /**
    * Provenance tier for durable-fact extraction (see Turn.source). Optional on
    * input: when omitted it defaults to `unverified` for assistant turns and
    * `principal` for user turns. (The assistant default was `self` before the
@@ -1338,7 +1343,7 @@ class SqliteMemoryStore implements MemoryStore {
           u.conversation,
           u.role,
           u.text,
-          ts,
+          u.createdAt?.toISOString() ?? ts,
           embeddableInt(u.embeddable),
           defaultTurnSource(u),
           u.origin ?? "channel",
@@ -1348,7 +1353,7 @@ class SqliteMemoryStore implements MemoryStore {
           a.conversation,
           a.role,
           a.text,
-          ts,
+          a.createdAt?.toISOString() ?? ts,
           embeddableInt(a.embeddable),
           defaultTurnSource(a),
           a.origin ?? "channel",

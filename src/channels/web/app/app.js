@@ -499,10 +499,10 @@
     const turn = current;
     if (!turn.thinking && !turn.tools.length) return;
     // The turn may have finished while the phone was offline. The history
-    // stores its user and assistant rows together with the same timestamp.
+    // stores its user row at the turn start and the reply when it finished.
     const index = messages.findIndex((m) => m.role === "assistant" && m.at >= turn.at);
     const reply = messages[index], previous = messages[index - 1];
-    if (!reply || previous?.role !== "user" || previous.at !== reply.at || !reply.text.startsWith(turn.text)) return;
+    if (!reply || previous?.role !== "user" || previous.at > reply.at || !reply.text.startsWith(turn.text)) return;
     const user = splitUser(previous.text);
     const images = turn.user.images ?? [];
     if (user.text !== turn.user.text || user.images.length !== images.length ||

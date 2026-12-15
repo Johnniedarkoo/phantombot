@@ -1170,6 +1170,7 @@ async function* runTurnBody(
         persona: input.persona,
         conversation: input.conversation,
         role: "user",
+        createdAt: startedAt,
         text: input.userMessage,
         // Provenance for durable-fact extraction. A TRUSTED turn is the
         // principal (owner) speaking → highest trust. An untrusted turn is a
@@ -1261,6 +1262,7 @@ async function* runTurnBody(
         persona: input.persona,
         conversation: input.conversation,
         role: "user",
+        createdAt: startedAt,
         text: input.userMessage,
         source:
           input.userSource ?? (input.trusted === true ? "principal" : "other"),

@@ -51,6 +51,18 @@ describe("MemoryStore.appendTurnPair (atomic)", () => {
     ]);
   });
 
+  test("the user row can carry the turn start time; the reply keeps the write time", async () => {
+    const startedAt = new Date(Date.now() - 90_000);
+    await store.appendTurnPair(
+      { persona: "phantom", conversation: "c", role: "user", text: "q", createdAt: startedAt },
+      { persona: "phantom", conversation: "c", role: "assistant", text: "a" },
+    );
+    const rows = await store.recentTurnsForConversationDisplay("phantom", "c", 10);
+    expect(rows.map((r) => r.role)).toEqual(["user", "assistant"]);
+    expect(rows[0]!.createdAt.toISOString()).toBe(startedAt.toISOString());
+    expect(rows[1]!.createdAt.getTime() - startedAt.getTime()).toBeGreaterThanOrEqual(90_000);
+  });
+
   test("rolls back fully if the second insert fails — no half-turn", async () => {
     // A bad bind on the assistant turn makes the second INSERT throw mid
     // transaction. The user turn must NOT survive: that half-turn (user
