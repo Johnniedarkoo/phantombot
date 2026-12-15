@@ -638,6 +638,11 @@
     let el = steerEls.get(s.id);
     if (s.state === "carried") { el?.remove(); steerEls.delete(s.id); return; }
     if (el && STEER_FINAL.has(el.dataset.state) && !STEER_FINAL.has(s.state)) return;
+    // A reconnect re-renders the log; put the bubble back above the reply.
+    if (el && !el.isConnected) {
+      if (current) current.el.before(el);
+      else { steerEls.delete(s.id); el = undefined; }
+    }
     if (!el) {
       if (!current) return;
       el = userEl({ text: s.text }, s.at);
