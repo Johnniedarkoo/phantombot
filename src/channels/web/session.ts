@@ -28,6 +28,12 @@ import { runTurn, type TurnInput } from "../../orchestrator/turn.ts";
 import { makeTurnIndexer } from "../../orchestrator/turnIndexer.ts";
 import { handleSlashCommand, type ActiveTurnHandle } from "../commands.ts";
 import { abortReasonString, persistInterruptedTurn } from "../core/interrupted.ts";
+import {
+  steeringTranscriptText,
+  TurnSteering,
+  type SteerMode,
+  type SteerState,
+} from "../../lib/turnSteering.ts";
 
 /** Conversation key for one tailnet login. */
 export function webConversationKey(login: string): string {
@@ -58,8 +64,27 @@ export type WebEvent =
   | { type: "status"; turnId: string; note: string }
   | { type: "done"; turnId: string; text: string; at: number }
   | { type: "error"; turnId: string; message: string }
+  /**
+   * An instruction added while the turn runs. `carried`: the turn ended before
+   * Pi took it, so it starts the next turn instead.
+   */
+  | { type: "steer"; turnId: string; steer: WebSteer }
   /** Out-of-turn reply (slash commands, voice/upload problems). */
   | { type: "notice"; text: string; at: number };
+
+export interface WebSteer {
+  id: string;
+  mode: SteerMode;
+  text: string;
+  state: SteerState | "carried";
+  at: number;
+}
+
+export type WebSteerResult =
+  | { status: "accepted"; turnId: string; steer: WebSteer }
+  /** No turn was running: the text started an ordinary turn. */
+  | { status: "started"; turnId: string }
+  | { status: "rejected"; reason: string };
 
 /** The turn in flight, as a reconnecting client needs it. */
 export interface WebTurnSnapshot {
@@ -70,6 +95,7 @@ export interface WebTurnSnapshot {
   thinking: string;
   tools: WebToolCall[];
   status?: string;
+  steers?: WebSteer[];
 }
 
 export interface WebHistoryMessage {
@@ -135,6 +161,8 @@ export interface WebSession {
   command(text: string): Promise<string | null>;
   notice(text: string): void;
   stop(reason?: string): boolean;
+  /** Add an instruction to the running turn (steer now, or queue for after it). */
+  steer(mode: SteerMode, text: string): WebSteerResult;
 }
 
 /** `tool: read` → "read"; anything else → undefined. */
@@ -191,6 +219,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
   const startedAt = now();
   let current: WebTurnSnapshot | undefined;
   let activeTurn: ActiveTurnHandle | undefined;
+  let steering: TurnSteering | undefined;
   let running: Promise<void> = Promise.resolve();
   let seq = 0;
 
@@ -220,7 +249,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
     if (user?.role !== "user" || user.text !== userText ||
         assistant?.role !== "assistant" || assistant.text !== reply) return;
     const savedAt = assistant.createdAt.getTime();
-    if (savedAt !== user.createdAt.getTime() || savedAt < snap.at || savedAt > at) return;
+    if (user.createdAt.getTime() > savedAt || savedAt < snap.at || savedAt > at) return;
 
     // Copy trimmed strings so a retained substring cannot hold the full
     // in-flight trace's backing allocation.
@@ -247,7 +276,12 @@ export function createWebSession(input: WebSessionInput): WebSession {
     completedTraces.set(assistant.id, { trace, expiresAt: at + COMPLETED_TRACE_TTL_MS, timer });
   }
 
-  async function run(turnId: string, harnessText: string, imagePaths?: readonly string[]): Promise<void> {
+  async function run(
+    turnId: string,
+    harnessText: string,
+    steering: TurnSteering,
+    imagePaths?: readonly string[],
+  ): Promise<void> {
     const controller = activeTurn!.controller;
     let final = "";
     let completed = false;
@@ -298,6 +332,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
       toolNarration: true,
       streamReasoning: true,
       streamModelStatus: true,
+      steering,
       signal: controller.signal,
     };
     if (!input.runTurnImpl) {
@@ -397,7 +432,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
         persona: input.persona,
         conversation,
         reason: abortReasonString(controller.signal.reason),
-        userMessage: harnessText,
+        userMessage: steeringTranscriptText(harnessText, steering.delivered()),
         partialReply: final,
         trusted: true,
         channel: "web",
@@ -407,7 +442,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
       const at = now();
       if (completed) {
         try {
-          await rememberTrace(snap, harnessText, final, at);
+          await rememberTrace(snap, steeringTranscriptText(harnessText, steering.delivered()), final, at);
         } catch {
           log.debug("web: could not retain completed trace");
         }
@@ -416,14 +451,18 @@ export function createWebSession(input: WebSessionInput): WebSession {
     }
   }
 
-  return {
+  const api: WebSession = {
     conversation,
     get busy() {
       return activeTurn !== undefined;
     },
     snapshot() {
       return current
-        ? { ...current, tools: current.tools.map((t) => ({ ...t })) }
+        ? {
+            ...current,
+            tools: current.tools.map((t) => ({ ...t })),
+            steers: (current.steers ?? []).map((s) => ({ ...s })),
+          }
         : undefined;
     },
     async history(limit) {
@@ -456,18 +495,56 @@ export function createWebSession(input: WebSessionInput): WebSession {
       const turnId = `${now().toString(36)}-${(++seq).toString(36)}`;
       const at = now();
       activeTurn = { controller: new AbortController(), startTime: at };
-      current = { turnId, at, user, text: "", thinking: "", tools: [] };
+      const snap: WebTurnSnapshot = { turnId, at, user, text: "", thinking: "", tools: [], steers: [] };
+      current = snap;
+      const turnSteering = new TurnSteering(`${turnId}.`);
+      steering = turnSteering;
+      const steerAt = new Map<string, number>();
+      turnSteering.subscribe((item) => {
+        if (!steerAt.has(item.id)) steerAt.set(item.id, now());
+        const steer: WebSteer = { ...item, at: steerAt.get(item.id)! };
+        const list = snap.steers!;
+        const i = list.findIndex((s) => s.id === item.id);
+        if (i >= 0) list[i] = steer;
+        else list.push(steer);
+        emit({ type: "steer", turnId, steer });
+      });
       emit({ type: "turn.start", turnId, at, user });
-      running = run(turnId, harnessText, imagePaths)
+      const controller = activeTurn.controller;
+      running = run(turnId, harnessText, turnSteering, imagePaths)
         .catch((e) => {
           log.error("web: turn crashed", { error: (e as Error).message });
           emit({ type: "error", turnId, message: (e as Error).message });
         })
         .finally(() => {
+          // Close first: an instruction arriving from here on starts a turn.
+          const missed = turnSteering.close();
+          steering = undefined;
           activeTurn = undefined;
           current = undefined;
+          if (!missed.length || controller.signal.aborted) return;
+          // The turn ended before Pi took these: run them as the next turn,
+          // in the order they were sent, rather than dropping them.
+          const text = missed.map((m) => m.text).join("\n\n");
+          for (const m of missed) {
+            emit({ type: "steer", turnId, steer: { ...m, state: "carried", at: steerAt.get(m.id) ?? now() } });
+          }
+          api.startTurn({ text, images: [] }, text);
         });
       return turnId;
+    },
+    steer(mode, text) {
+      const trimmed = text.trim();
+      if (!trimmed) return { status: "rejected", reason: "empty message" };
+      if (!activeTurn || !steering?.open || !current) {
+        const turnId = api.startTurn({ text: trimmed, images: [] }, trimmed);
+        return turnId ? { status: "started", turnId } : { status: "rejected", reason: "busy" };
+      }
+      if (activeTurn.controller.signal.aborted) return { status: "rejected", reason: "the turn is stopping" };
+      const item = steering.add(mode, trimmed);
+      if (!item) return { status: "rejected", reason: "the turn has ended" };
+      const steer = current.steers?.find((s) => s.id === item.id);
+      return { status: "accepted", turnId: current.turnId, steer: steer ?? { ...item, at: now() } };
     },
     idle() {
       return running;
@@ -504,4 +581,5 @@ export function createWebSession(input: WebSessionInput): WebSession {
       return true;
     },
   };
+  return api;
 }

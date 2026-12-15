@@ -567,6 +567,16 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         return await push(auth.login, req, path);
       }
       if (req.method === "POST" && path === "/api/stop") return json({ stopped: session.stop("stop") });
+      if (req.method === "POST" && path === "/api/steer") {
+        hidden.delete(auth.login);
+        const body = (await req.json().catch(() => ({}))) as { text?: unknown; mode?: unknown };
+        const text = typeof body.text === "string" ? body.text : "";
+        const mode = body.mode === "queue" ? "queue" : "steer";
+        if (!text.trim()) return json({ status: "rejected", reason: "empty message" }, 400);
+        if (text.trim().startsWith("/")) return json({ status: "rejected", reason: "commands cannot be steered" }, 400);
+        const result = session.steer(mode, text);
+        return json(result, result.status === "rejected" ? 409 : 202);
+      }
       return json({ error: "not found" }, 404);
     } catch (e) {
       log.error("web: request failed", { path, error: (e as Error).message });

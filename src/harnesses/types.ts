@@ -147,6 +147,8 @@ export interface HarnessRequest {
    */
   streamReasoning?: boolean;
   streamModelStatus?: boolean;
+  /** Instructions added while the turn runs (native Pi only; others ignore it). */
+  steering?: import("../lib/turnSteering.ts").TurnSteering;
   /** External abort signal (e.g. /stop command). When fired, the harness should kill the subprocess and yield a non-recoverable "stopped" error. */
   signal?: AbortSignal;
   /**

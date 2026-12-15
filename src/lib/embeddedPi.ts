@@ -48,6 +48,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ENV_PI_AGENT_DIR, nativeAgentEnv } from "./nativeAgentDir.ts";
 import { ENV_PI_MODEL_STATUS, piModelStatusExtension } from "./piModelStatus.ts";
+import { ENV_PI_STEER_FILE, piSteeringExtension } from "./turnSteering.ts";
 
 /** Hidden argv[2] that turns the phantombot binary into the pi CLI. */
 export const EMBEDDED_PI_SUBCOMMAND = "__pi";
@@ -312,6 +313,10 @@ export async function runEmbeddedPi(args: string[]): Promise<void> {
       phantombotAttributionExtension as never,
       ...(process.env[ENV_PI_MODEL_STATUS] === "1"
         ? [(pi: Parameters<typeof piModelStatusExtension>[0]) => piModelStatusExtension(pi, writeRawStdout)]
+        : []),
+      ...(process.env[ENV_PI_STEER_FILE]
+        ? [(pi: Parameters<typeof piSteeringExtension>[0]) =>
+            piSteeringExtension(pi, process.env[ENV_PI_STEER_FILE]!, writeRawStdout)]
         : []),
     ],
   });

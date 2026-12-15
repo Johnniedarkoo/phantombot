@@ -102,6 +102,8 @@ import {
 } from "../lib/nativeAgentDir.ts";
 import { dynamicContextExtensionDir } from "../lib/piDynamicContextProvision.ts";
 import { ENV_PI_MODEL_STATUS, parsePiModelStatus } from "../lib/piModelStatus.ts";
+import { ENV_PI_STEER_FILE, type SteerState } from "../lib/turnSteering.ts";
+import { tmpdir } from "node:os";
 import { removePiApiKey } from "../lib/piAuthStore.ts";
 import type { WriteSink } from "../lib/io.ts";
 
@@ -702,6 +704,9 @@ export class PiHarness implements Harness {
     const childEnv = { ...withPersonaEnv(spawnEnv, req.persona, req.conversation, req.turnId, req.scratchDir) };
     if (req.streamModelStatus && this.config.mode === "native") childEnv[ENV_PI_MODEL_STATUS] = "1";
     else delete childEnv[ENV_PI_MODEL_STATUS];
+    // Steering rides the embedded engine's built-in extension, so only native mode.
+    const steering = this.config.mode === "native" ? req.steering : undefined;
+    delete childEnv[ENV_PI_STEER_FILE];
     if (this.config.llamacppSlots && !basalt) childEnv[ENV_LLAMACPP_SLOT] = llamacppSlotRole(req);
     else delete childEnv[ENV_LLAMACPP_SLOT];
     if (
@@ -927,16 +932,26 @@ export class PiHarness implements Harness {
         }
         else diagnostics.event(event, activity !== "model");
       };
+      let attemptEnv = childEnv;
+      if (steering?.open) {
+        const steerFile = join(
+          req.scratchDir || tmpdir(),
+          `phantombot-steer-${process.pid}-${req.turnId ?? "turn"}-${invocationNumber}.jsonl`,
+        );
+        steering.attach(steerFile);
+        attemptEnv = { ...childEnv, [ENV_PI_STEER_FILE]: steerFile };
+      }
       let proc: ReturnType<typeof spawnInNewSession>;
       try {
         proc = spawnInNewSession(command, {
           cwd: req.workingDir,
-          env: childEnv,
+          env: attemptEnv,
           stdin: "ignore",
           stdout: "pipe",
           stderr: "pipe",
         });
       } catch (error) {
+        steering?.detach();
         trace?.record("spawn_error", { error: traceError(error) });
         await trace?.close({
           childPid: undefined,
@@ -966,6 +981,13 @@ export class PiHarness implements Harness {
         reasoningReplay:
           this.config.reasoningReplay ?? DEFAULT_REASONING_REPLAY,
         onStdoutLine: (line, parsed) => {
+          if (isObject(parsed) && parsed.type === "phantombot_steer") {
+            if (typeof parsed.id === "string" && typeof parsed.state === "string") {
+              steering?.mark(parsed.id, parsed.state as SteerState);
+            }
+            trace?.record("steer", { id: parsed.id, state: parsed.state });
+            return;
+          }
           if (!isObject(parsed) || parsed.type !== "phantombot_model_status") trace?.recordStdout(line, parsed);
         },
         onStderrLine: (line) => trace?.recordStderr(line),
@@ -1037,6 +1059,7 @@ export class PiHarness implements Harness {
         } catch (error) {
           trace?.record("exit_observation_error", { error: traceError(error) });
         }
+        steering?.detach();
         const signalCode =
           (proc as unknown as { signalCode?: string | null }).signalCode ?? undefined;
         await trace?.close({

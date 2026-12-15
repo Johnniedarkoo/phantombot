@@ -80,6 +80,49 @@ allowed_logins = ["you@github"]    # Tailscale-User-Login values = trusted princ
   inside the same message (dimmed as "progress" until `turn.done` reconciles).
 - `POST /api/stop` = `/stop`. Slash commands typed in the box go through the
   same `handleSlashCommand` Telegram uses.
+- `POST /api/steer {text, mode: "steer" | "queue"}` adds an instruction to the
+  running turn without stopping it (see "Active-turn steering" below).
+
+### Active-turn steering
+
+While a reply runs, the composer stays enabled: Send becomes **Steer**, and a
+second button **queues** the text for after the reply. Stop is unchanged.
+
+Delivery uses native Pi 1.0.4 queues inside the existing `--print --mode json`
+child; there is no RPC mode. The turn's `TurnSteering` writes each instruction
+to a per-spawn inbox file (`PHANTOMBOT_PI_STEER_FILE`). The built-in steering
+extension in the embedded engine reads that file while the agent runs. It calls
+`pi.sendUserMessage(text, { deliverAs: "steer" | "followUp" })` and reports
+each state on stdout as a `phantombot_steer` line.
+
+- **Steer boundary:** Pi checks for steers when a model call ends and that
+  message's tool calls have run, before the next model call (agent-loop
+  `turn_end`). That includes a final text-only reply: the run then continues
+  with the steer instead of ending. A model call in flight, such as long
+  reasoning, is never interrupted, so an instruction can wait a whole
+  generation.
+- **Queue:** Pi takes a follow-up only when the agent would otherwise stop. The
+  same run then continues with it.
+- **States** (`steer` SSE event, also in the reconnect snapshot):
+  - `pending` means it has not reached Pi yet.
+  - `accepted` means it is in Pi's queue.
+  - `delivered` means it was added to the conversation the model sees. Only
+    this state is shown as "Delivered".
+  - `undelivered` means the turn ended first.
+  - `carried` means it was moved to the next turn.
+- **Races:** an instruction the turn ended without taking starts the next turn,
+  joined in submission order. It is shown as that turn's prompt, and its
+  pending bubble is removed. If no turn is running when the instruction
+  arrives, it is sent as an ordinary message. After Stop, pending instructions
+  are marked "Not delivered" and are not run.
+- **Transcript:** delivered instructions are stored once, after the prompt in
+  the user row, as `[steer] …` or `[follow-up] …` lines.
+- **Limits:**
+  - Text only; photos wait until the reply is done.
+  - Native Pi only; the Claude and Codex harnesses ignore steering.
+  - If the orchestrator re-spawns Pi (retry or fallback), the new child gets
+    only the instructions not yet delivered.
+  - Backend independent: llama.cpp and Basalt see the same Pi messages.
 - Client: marked + highlight.js (vendored, no CDN), message list, input bar
   with photo and mic buttons. History comes from the server on each connect.
 

@@ -23,6 +23,7 @@
  * to catch them and present cleanly.
  */
 
+import { steeringTranscriptText, type TurnSteering } from "../lib/turnSteering.ts";
 import { join } from "node:path";
 
 import { runWithFallback } from "./fallback.ts";
@@ -268,6 +269,12 @@ export interface TurnInput {
    */
   streamReasoning?: boolean;
   streamModelStatus?: boolean;
+  /**
+   * Instructions the user adds while this turn runs (web channel). Pi gets
+   * them through its native steer / follow-up queues; the delivered ones are
+   * kept with the prompt in the transcript.
+   */
+  steering?: TurnSteering;
   /** External abort signal from channel layer (e.g. /stop command). Propagated to harnesses. */
   signal?: AbortSignal;
   /**
@@ -1046,6 +1053,7 @@ async function* runTurnBody(
           toolsMode: input.toolsMode,
           ...(input.streamReasoning ? { streamReasoning: true } : {}),
           ...(input.streamModelStatus ? { streamModelStatus: true } : {}),
+          ...(input.steering ? { steering: input.steering } : {}),
           signal: input.signal,
         },
         {
@@ -1171,7 +1179,7 @@ async function* runTurnBody(
         conversation: input.conversation,
         role: "user",
         createdAt: startedAt,
-        text: input.userMessage,
+        text: steeringTranscriptText(input.userMessage, input.steering?.delivered() ?? []),
         // Provenance for durable-fact extraction. A TRUSTED turn is the
         // principal (owner) speaking → highest trust. An untrusted turn is a
         // third party in a shared context → `other`, down-weighted and
@@ -1263,7 +1271,7 @@ async function* runTurnBody(
         conversation: input.conversation,
         role: "user",
         createdAt: startedAt,
-        text: input.userMessage,
+        text: steeringTranscriptText(input.userMessage, input.steering?.delivered() ?? []),
         source:
           input.userSource ?? (input.trusted === true ? "principal" : "other"),
         origin,

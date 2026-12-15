@@ -9,7 +9,7 @@
   const $ = (id) => document.getElementById(id);
   const log = $("log"), textEl = $("text"), form = $("composer");
   const fileEl = $("file"), previewsEl = $("previews"), toastEl = $("toast");
-  const micBtn = $("mic"), stopBtn = $("stop"), sendBtn = $("send");
+  const micBtn = $("mic"), stopBtn = $("stop"), sendBtn = $("send"), queueBtn = $("queue");
   const activityEl = $("activity"), connEl = $("conn");
   const isTouch = matchMedia("(pointer: coarse)").matches;
   const isIOSTouch = isTouch && /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent);
@@ -379,7 +379,11 @@
   function setBusy(b) {
     busy = b;
     stopBtn.hidden = !b;
-    sendBtn.hidden = b;
+    // While a reply runs, Send steers it and the queue button waits for it.
+    queueBtn.hidden = !b;
+    sendBtn.setAttribute("aria-label", b ? "Steer" : "Send");
+    sendBtn.title = b ? "Steer: applies after the current step" : "Send";
+    textEl.placeholder = b ? "Steer or queue…" : "Message";
     if (!b) setActivity("");
   }
   function setActivity(note) {
@@ -505,7 +509,9 @@
     if (!reply || previous?.role !== "user" || previous.at > reply.at || !reply.text.startsWith(turn.text)) return;
     const user = splitUser(previous.text);
     const images = turn.user.images ?? [];
-    if (user.text !== turn.user.text || user.images.length !== images.length ||
+    // Delivered steers are stored after the prompt as "[steer] …" lines.
+    const sameText = user.text === turn.user.text || user.text.startsWith(`${turn.user.text}\n\n[`);
+    if (!sameText || user.images.length !== images.length ||
         !user.images.every((image, i) => image === images[i])) return;
 
     if (reply.trace) {
@@ -616,6 +622,60 @@
       speech.begin(t.turnId, t.user?.text, t.text);
     }
     current.text = t.text; current.thinking = t.thinking;
+  // ---------- steering ----------
+  // Instructions added while a reply runs. Pi takes a steer after the current
+  // step's tool calls finish (never mid-generation), a queued one when the
+  // reply would otherwise end; the label says which, and only "Delivered"
+  // means the model has it.
+  const steerEls = new Map();
+  const STEER_FINAL = new Set(["delivered", "undelivered", "carried"]);
+  function steerLabel(s) {
+    if (s.state === "delivered") return "Delivered";
+    if (s.state === "undelivered") return "Not delivered";
+    return s.mode === "queue" ? "Queued · after this reply" : "Pending · after the current step";
+  }
+  function showSteer(s) {
+    let el = steerEls.get(s.id);
+    if (s.state === "carried") { el?.remove(); steerEls.delete(s.id); return; }
+    if (el && STEER_FINAL.has(el.dataset.state) && !STEER_FINAL.has(s.state)) return;
+    if (!el) {
+      if (!current) return;
+      el = userEl({ text: s.text }, s.at);
+      el.classList.add("steer");
+      const st = document.createElement("div");
+      st.className = "steer-state";
+      el.insertBefore(st, el.querySelector(".time"));
+      current.el.before(el);
+      steerEls.set(s.id, el);
+      scroll(true);
+    }
+    el.dataset.state = s.state;
+    el.querySelector(".steer-state").textContent = steerLabel(s);
+  }
+  async function sendSteer(mode) {
+    const text = textEl.value.trim();
+    if (!text) return;
+    if (pending.length) { toast("Photos can be sent once this reply is done."); return; }
+    textEl.value = ""; autosize(); closeCommandMenu(); dictated = false;
+    try {
+      const r = await fetch("api/steer", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text, mode }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (j.status === "accepted") showSteer(j.steer);
+      else if (j.status !== "started") {
+        textEl.value = text; autosize();
+        toast(`Not sent: ${j.reason || j.error || `error ${r.status}`}`);
+      }
+    } catch {
+      textEl.value = text; autosize();
+      toast("Can't reach PhantomBot.");
+    }
+  }
+  queueBtn.onclick = () => sendSteer("queue");
+
     current.tools = t.tools.map((x) => ({ title: x.title, ms: x.ms }));
     speech.update(current.turnId, current.text); // text that streamed while away
     setActivity(t.status || "Working…");
@@ -625,6 +685,7 @@
   // ---------- status dot ----------
   // Green: connected and every server behind a reply is up. Yellow: the
   // voice is down. Red: no connection, or the model is down. Tap for details.
+    for (const s of t.steers || []) showSteer(s);
   let connected = false, checks = [];
   function showStatus() {
     const down = checks.filter((c) => !c.ok).map((c) => c.name);
@@ -733,6 +794,7 @@
     } catch { /* offline; keep what is shown */ }
     finally { clearTimeout(timeout); }
   }
+    on("steer", (d) => showSteer(d.steer));
 
   // ---------- composer ----------
   // Keep the static shell's suggestions aligned with TELEGRAM_BOT_COMMANDS.
@@ -945,6 +1007,7 @@
     pending = []; renderPreviews(); dictated = false;
     const r = await post("api/message", fd);
     if (!r.ok && !r.command) {
+    if (busy && !text.startsWith("/")) { await sendSteer("steer"); return; }
       textEl.value = text; autosize(); dictated = wasDictated;
       if (document.activeElement === textEl) showCommandMenu();
       pending = sent; renderPreviews();
