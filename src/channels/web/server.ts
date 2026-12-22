@@ -77,6 +77,8 @@ export function replyExcerpt(text: string, max = REPLY_PUSH_CHARS): string {
   return plain.length > max ? `${plain.slice(0, max - 1).trimEnd()}…` : plain;
 }
 const SSE_PING_MS = 20_000;
+/** How often an open app looks for messages saved by another process. */
+const HISTORY_CHECK_MS = 2_000;
 const FILE_NAME = /^[0-9a-f]{16}\.(jpg|png|gif|webp|heic)$/;
 
 const IMAGE_EXT: Record<string, string> = {
@@ -303,6 +305,10 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     };
     let unsubscribe = () => {};
     let ping: ReturnType<typeof setInterval> | undefined;
+    let watch: ReturnType<typeof setInterval> | undefined;
+    const checkHistory = () => {
+      session.checkHistory().catch((e) => log.debug("web: history check failed", { error: (e as Error).message }));
+    };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const send = (event: string, data: unknown) => {
@@ -312,8 +318,12 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
             /* stream closed */
           }
         };
-        send("snapshot", { turn: session.snapshot() ?? null });
+        send("snapshot", { turn: session.snapshot() ?? null, context: session.context() ?? null });
         unsubscribe = session.subscribe((e: WebEvent) => send(e.type, e));
+        // Notifications are saved by another process, and iOS does not reliably
+        // tell an open app that a push arrived.
+        checkHistory();
+        watch = setInterval(checkHistory, HISTORY_CHECK_MS);
         ping = setInterval(() => {
           try {
             controller.enqueue(enc.encode(`: ping\n\n`));
@@ -325,6 +335,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
           closed();
           unsubscribe();
           if (ping) clearInterval(ping);
+          if (watch) clearInterval(watch);
           try {
             controller.close();
           } catch {
@@ -336,6 +347,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         closed();
         unsubscribe();
         if (ping) clearInterval(ping);
+        if (watch) clearInterval(watch);
       },
     });
     return new Response(stream, {

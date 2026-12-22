@@ -214,7 +214,26 @@ export interface HarnessRequest {
 export type ModelStatus =
   | { phase: "waiting" }
   | { phase: "prefill"; total: number; processed: number; cached: number; tokensPerSecond?: number }
-  | { phase: "thinking" | "writing" | "tool-call"; tokensPerSecond?: number };
+  | { phase: "thinking" | "writing" | "tool-call"; tokensPerSecond?: number }
+  /** How full the context is. Sent beside the phases above, never instead of one. */
+  | { phase: "context"; context: ContextUse };
+
+/**
+ * Tokens in the model's context, by origin. The sum is the backend's own count;
+ * how it splits over the first request's parts is estimated from their length.
+ */
+export interface ContextUse {
+  /** System prompt and tool definitions. */
+  system: number;
+  /** Earlier turns of the conversation. */
+  history: number;
+  /** This turn: retrieved notes, the message, tool results and the reply so far. */
+  turn: number;
+  /** Prompt tokens read so far, while the model is still reading. */
+  read?: number;
+  /** Context size of the model in use. */
+  window?: number;
+}
 
 export type HarnessChunk =
   | { type: "model-status"; status: ModelStatus }

@@ -19,7 +19,7 @@
 import { homedir } from "node:os";
 
 import type { Config } from "../../config.ts";
-import type { Harness, HarnessChunk, ModelStatus } from "../../harnesses/types.ts";
+import type { ContextUse, Harness, HarnessChunk, ModelStatus } from "../../harnesses/types.ts";
 import { log } from "../../lib/logger.ts";
 import type { MemoryStore } from "../../memory/store.ts";
 import { makeDurableFactPuller, makeFactExtractor } from "../../orchestrator/durableFacts.ts";
@@ -69,6 +69,10 @@ export type WebEvent =
    * Pi took it, so it starts the next turn instead.
    */
   | { type: "steer"; turnId: string; steer: WebSteer }
+  /** How full the model's context is; kept after the turn as the last reading. */
+  | { type: "context"; context: ContextUse }
+  /** Another process added to the conversation (`phantombot notify`): reload it. */
+  | { type: "history" }
   /** Out-of-turn reply (slash commands, voice/upload problems). */
   | { type: "notice"; text: string; at: number };
 
@@ -108,7 +112,7 @@ export interface WebHistoryMessage {
 const tokenCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const tokenRate = new Intl.NumberFormat("en", { maximumFractionDigits: 0 });
 
-function modelStatusNote(status: ModelStatus): string {
+function modelStatusNote(status: Exclude<ModelStatus, { phase: "context" }>): string {
   if (status.phase === "waiting") return "Waiting for llama.cpp…";
   const speed = status.tokensPerSecond ? ` · ${tokenRate.format(status.tokensPerSecond)} tok/s` : "";
   if (status.phase === "prefill") {
@@ -151,7 +155,11 @@ export interface WebSession {
   readonly conversation: string;
   readonly busy: boolean;
   snapshot(): WebTurnSnapshot | undefined;
+  /** The last context reading, if a turn has given one since the start. */
+  context(): ContextUse | undefined;
   history(limit: number): Promise<WebHistoryMessage[]>;
+  /** Emit `history` when rows appeared that this session did not write. */
+  checkHistory(): Promise<void>;
   subscribe(listener: (event: WebEvent) => void): () => void;
   /** Start a turn. Returns undefined when one is already running. */
   startTurn(user: WebUserMessage, harnessText: string, imagePaths?: readonly string[]): string | undefined;
@@ -218,6 +226,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
   }>();
   const startedAt = now();
   let current: WebTurnSnapshot | undefined;
+  let contextUse: ContextUse | undefined;
   let activeTurn: ActiveTurnHandle | undefined;
   let steering: TurnSteering | undefined;
   let running: Promise<void> = Promise.resolve();
@@ -232,6 +241,15 @@ export function createWebSession(input: WebSessionInput): WebSession {
       }
     }
   };
+
+  let newestRow: number | undefined;
+  /** What the last turn saved: the app already shows these rows. */
+  let ownRows: string[] = [];
+
+  function setContext(context: ContextUse) {
+    contextUse = context;
+    emit({ type: "context", context });
+  }
 
   function forgetTrace(rowId: number) {
     const entry = completedTraces.get(rowId);
@@ -355,6 +373,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
         input.agentDir,
       );
     }
+    ownRows = [];
     const turns = input.runTurnImpl ?? runTurn;
     let errored = false;
     try {
@@ -372,6 +391,10 @@ export function createWebSession(input: WebSessionInput): WebSession {
             emit({ type: "thinking", turnId, text: chunk.text });
             break;
           case "model-status":
+            if (chunk.status.phase === "context") {
+              setContext(chunk.status.context);
+              break;
+            }
             if (chunk.status.phase === "waiting" || chunk.status.phase === "prefill") closeOpenTool();
             hasModelStatus = true;
             setStatus(modelStatusNote(chunk.status));
@@ -419,6 +442,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
             closeOpenTool();
             final = chunk.finalText;
             completed = true;
+            ownRows = [steeringTranscriptText(harnessText, steering.delivered()), final];
             break;
           case "error":
             if (controller.signal.aborted) break;
@@ -432,6 +456,11 @@ export function createWebSession(input: WebSessionInput): WebSession {
         errored = true;
         emit({ type: "error", turnId, message: (e as Error).message });
       }
+    }
+    // Stopped while the prompt was still being read: show it as it stands.
+    if (contextUse?.read !== undefined) {
+      const { read: _read, ...rest } = contextUse;
+      setContext(rest);
     }
     if (controller.signal.aborted && !completed) {
       await persistInterruptedTurn({
@@ -472,6 +501,9 @@ export function createWebSession(input: WebSessionInput): WebSession {
           }
         : undefined;
     },
+    context() {
+      return contextUse;
+    },
     async history(limit) {
       const rows = await input.memory.recentTurnsForConversationDisplay(
         input.persona,
@@ -492,6 +524,13 @@ export function createWebSession(input: WebSessionInput): WebSession {
           ...(trace ? { trace } : {}),
         };
       });
+    },
+    async checkHistory() {
+      const rows = await input.memory.recentTurnsForConversationDisplay(input.persona, conversation, 10);
+      const newest = Math.max(0, ...rows.map((r) => r.id));
+      const seen = newestRow;
+      newestRow = Math.max(seen ?? 0, newest);
+      if (seen !== undefined && rows.some((r) => r.id > seen && !ownRows.includes(r.text))) emit({ type: "history" });
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -572,6 +611,9 @@ export function createWebSession(input: WebSessionInput): WebSession {
       });
       if (!result) return null;
       emit({ type: "notice", text: result.reply, at: now() });
+      if (contextUse && !activeTurn && /^\/reset(?:\s|$)/i.test(text.trim())) {
+        setContext({ ...contextUse, history: 0, turn: 0 });
+      }
       if (result.afterSend) {
         void result.afterSend().catch((e) =>
           log.warn("web: command afterSend failed", { error: (e as Error).message }),

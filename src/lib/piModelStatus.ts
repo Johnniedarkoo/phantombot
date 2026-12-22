@@ -1,7 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { ModelStatus } from "../harnesses/types.ts";
+import type { ContextUse, ModelStatus } from "../harnesses/types.ts";
 
 export const ENV_PI_MODEL_STATUS = "PHANTOMBOT_PI_MODEL_STATUS";
+/** Characters of the first user message that are earlier turns, not this one. */
+export const ENV_PI_HISTORY_CHARS = "PHANTOMBOT_PI_HISTORY_CHARS";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -29,7 +31,52 @@ export function parsePiModelStatus(value: unknown): ModelStatus | undefined {
   if (phase === "thinking" || phase === "writing" || phase === "tool-call") {
     return { phase, tokensPerSecond: rate };
   }
+  if (phase === "context") {
+    const { system, history, turn, read, window } = record(status.context) ?? {};
+    if (![system, history, turn].every((n) => nonnegative(n) && Number.isSafeInteger(n))) return;
+    const context = { system, history, turn } as ContextUse;
+    if (nonnegative(read) && Number.isSafeInteger(read)) context.read = read;
+    if (nonnegative(window) && Number.isSafeInteger(window) && window > 0) context.window = window;
+    return { phase, context };
+  }
   return undefined;
+}
+
+/** What an image counts for in the split; its base64 text says nothing about tokens. */
+const IMAGE_CHARS = 3000;
+
+/** Characters of text the model reads in one message or content part. */
+function textChars(value: unknown): number {
+  if (typeof value === "string") return value.length;
+  if (Array.isArray(value)) return value.reduce<number>((sum, item) => sum + textChars(item), 0);
+  const part = record(value);
+  if (!part) return 0;
+  if (/image/.test(String(part.type ?? ""))) return IMAGE_CHARS;
+  let sum = 0;
+  for (const [key, item] of Object.entries(part)) {
+    if (key !== "type" && key !== "role") sum += textChars(item);
+  }
+  return sum;
+}
+
+/** Characters per origin in a provider request (chat, responses and messages formats). */
+export function requestShares(payload: unknown, historyChars: number): { system: number; history: number; turn: number } {
+  const request = record(payload) ?? {};
+  const shares = { system: textChars(request.system) + textChars(request.instructions), history: 0, turn: 0 };
+  if (request.tools) shares.system += JSON.stringify(request.tools).length;
+  const messages = Array.isArray(request.messages) ? request.messages : Array.isArray(request.input) ? request.input : [];
+  let first = true;
+  for (const message of messages) {
+    const role = record(message)?.role;
+    const chars = textChars(message);
+    if (role === "system" || role === "developer") shares.system += chars;
+    else if (first && role === "user") {
+      first = false;
+      shares.history = Math.min(historyChars, chars);
+      shares.turn += chars - shares.history;
+    } else shares.turn += chars;
+  }
+  return shares;
 }
 
 /** Local llama.cpp-compatible providers that stream `prompt_progress`. */
@@ -44,6 +91,31 @@ export function piModelStatusExtension(pi: ExtensionAPI, writeJsonLine: (line: s
   // token per delta, so estimate the live rate from deltas over time.
   let decodeStart: number | undefined;
   let decodeDeltas = 0;
+  const historyChars = Number(process.env[ENV_PI_HISTORY_CHARS]) || 0;
+  // The first request holds the system prompt, the history and the message.
+  // Everything later requests add to that belongs to this turn.
+  let shares: ReturnType<typeof requestShares> | undefined;
+  let start: { system: number; history: number } | undefined;
+  let promptTokens = 0;
+  let window: number | undefined;
+  let contextSentAt = 0;
+  const publishContext = (total: number, read?: number, now = false) => {
+    const chars = shares ? shares.system + shares.history + shares.turn : 0;
+    if (!shares || !chars || !Number.isSafeInteger(total) || total <= 0) return;
+    if (!now && performance.now() - contextSentAt < 250) return;
+    contextSentAt = performance.now();
+    start ??= {
+      system: Math.round(total * shares.system / chars),
+      history: Math.round(total * shares.history / chars),
+    };
+    const system = Math.min(start.system, total);
+    const history = Math.min(start.history, total - system);
+    const status = parsePiModelStatus({
+      phase: "context",
+      context: { system, history, turn: total - system - history, read, window },
+    });
+    if (status) writeJsonLine(JSON.stringify({ type: "phantombot_model_status", status }) + "\n");
+  };
   const publish = (status: ModelStatus) => {
     const now = performance.now();
     if (status.phase === phase && now - lastSentAt < 250) return;
@@ -53,6 +125,9 @@ export function piModelStatusExtension(pi: ExtensionAPI, writeJsonLine: (line: s
   };
   pi.on("before_provider_request", (event, ctx) => {
     const payload = record(event.payload);
+    shares ??= requestShares(payload, historyChars);
+    window = ctx.model?.contextWindow;
+    promptTokens = 0;
     if (!PROGRESS_PROVIDERS.has(ctx.model?.provider ?? "") || ctx.model?.api !== "openai-completions" ||
       payload?.model !== ctx.model.id || payload.stream !== true) return;
     phase = undefined;
@@ -72,6 +147,11 @@ export function piModelStatusExtension(pi: ExtensionAPI, writeJsonLine: (line: s
         : undefined;
       const status = parsePiModelStatus({ phase: "prefill", total, processed, cached, tokensPerSecond });
       if (status) publish(status);
+      if (status?.phase === "prefill") {
+        const done = status.processed >= status.total;
+        publishContext(status.total, done ? undefined : status.processed, done || !promptTokens);
+        promptTokens = status.total;
+      }
       return;
     }
     const choice = Array.isArray(data?.choices) ? record(data.choices[0]) : undefined;
@@ -83,11 +163,24 @@ export function piModelStatusExtension(pi: ExtensionAPI, writeJsonLine: (line: s
     const now = performance.now();
     if (decodeStart === undefined) decodeStart = now;
     else decodeDeltas++;
-    const reported = record(data?.timings)?.predicted_per_second;
+    const timings = record(data?.timings);
+    const reported = timings?.predicted_per_second;
+    if (promptTokens) {
+      publishContext(promptTokens + (nonnegative(timings?.predicted_n) ? timings.predicted_n : decodeDeltas + 1));
+    }
     const estimated = event.provider === "basalt" && now - decodeStart >= 200
       ? decodeDeltas * 1000 / (now - decodeStart)
       : undefined;
     const status = parsePiModelStatus({ phase: nextPhase, tokensPerSecond: reported ?? estimated });
     if (status) publish(status);
+  });
+  // The provider's final count. For cloud models it is the only one.
+  pi.on("message_end", (event) => {
+    const message = record(event.message);
+    const usage = message?.role === "assistant" ? record(message.usage) : undefined;
+    if (!usage) return;
+    const total = [usage.input, usage.cacheRead, usage.cacheWrite, usage.output]
+      .reduce<number>((sum, n) => sum + (nonnegative(n) ? n : 0), 0);
+    publishContext(total, undefined, true);
   });
 }

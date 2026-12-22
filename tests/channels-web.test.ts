@@ -101,12 +101,12 @@ function req(path: string, init: RequestInit & { headers?: Record<string, string
 }
 
 /** Read SSE events from a response until `stop` returns true. */
-async function readEvents(res: Response, stop: (name: string) => boolean) {
+async function readEvents(res: Response, stop: (name: string) => boolean, timeoutMs = 3000) {
   const reader = res.body!.getReader();
   const dec = new TextDecoder();
   let buf = "";
   const events: { name: string; data: any }[] = [];
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -326,6 +326,51 @@ describe("web handler", () => {
       streamReasoning: true,
       streamModelStatus: true,
     });
+  });
+
+  test("a notification saved by another process reaches the open app; a turn's own rows do not", async () => {
+    const h = handlerWith(async function* (input: TurnInput) {
+      const row = { persona: "tester", conversation: input.conversation };
+      await memory.appendTurnPair({ ...row, role: "user", text: input.userMessage }, { ...row, role: "assistant", text: "Reply" });
+      yield { type: "done", finalText: "Reply" };
+    });
+    const reading = readEvents(await h(req("/api/events"), LOOP), (name) => name === "history", 8000);
+    const form = new FormData();
+    form.set("text", "Hello");
+    expect((await h(req("/api/message", { method: "POST", body: form }), LOOP)).status).toBe(202);
+    await new Promise((r) => setTimeout(r, 2300)); // one check sees only the turn's own rows
+    await memory.appendTurn({ persona: "tester", conversation: "web:owner@github", role: "assistant", text: "[notification] Walk" });
+    const names = (await reading).map((e) => e.name);
+    expect(names.filter((name) => name === "history").length).toBe(1);
+    expect(names.indexOf("history")).toBeGreaterThan(names.indexOf("done"));
+    const { messages } = await (await h(req("/api/history"), LOOP)).json() as any;
+    expect(messages.at(-1).text).toBe("[notification] Walk");
+  }, 12_000);
+
+  test("context use reaches the stream, outlives the turn and shrinks on /reset", async () => {
+    const context = { system: 9000, history: 4000, turn: 700, window: 262144 };
+    const h = handlerWith(async function* () {
+      yield { type: "model-status", status: { phase: "waiting" } };
+      yield { type: "model-status", status: { phase: "context", context: { ...context, read: 9100 } } };
+      yield { type: "model-status", status: { phase: "context", context } };
+      yield { type: "done", finalText: "Reply" };
+    });
+    const stream = readEvents(await h(req("/api/events"), LOOP), (name) => name === "done");
+    const send = async (text: string) => {
+      const form = new FormData();
+      form.set("text", text);
+      return await h(req("/api/message", { method: "POST", body: form }), LOOP);
+    };
+    expect((await send("Hello")).status).toBe(202);
+    const events = await stream;
+    expect(events[0]!.data.context).toBeNull();
+    expect(events.filter((e) => e.name === "context").map((e) => e.data.context)).toEqual([{ ...context, read: 9100 }, context]);
+    expect(events.filter((e) => e.name === "status").map((e) => e.data.note)).toEqual(["Waiting for llama.cpp…"]);
+    const after = await readEvents(await h(req("/api/events"), LOOP), (name) => name === "snapshot");
+    expect(after[0]!.data).toMatchObject({ turn: null, context });
+    await send("/reset");
+    const cleared = await readEvents(await h(req("/api/events"), LOOP), (name) => name === "snapshot");
+    expect(cleared[0]!.data.context).toEqual({ ...context, history: 0, turn: 0 });
   });
 
   test("model status reaches the stream and survives reconnect during prefill", async () => {

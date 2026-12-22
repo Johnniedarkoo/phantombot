@@ -101,7 +101,7 @@ import {
   seedEphemeralAgentConfig,
 } from "../lib/nativeAgentDir.ts";
 import { dynamicContextExtensionDir } from "../lib/piDynamicContextProvision.ts";
-import { ENV_PI_MODEL_STATUS, parsePiModelStatus } from "../lib/piModelStatus.ts";
+import { ENV_PI_HISTORY_CHARS, ENV_PI_MODEL_STATUS, parsePiModelStatus } from "../lib/piModelStatus.ts";
 import { ENV_PI_STEER_FILE, type SteerState } from "../lib/turnSteering.ts";
 import { tmpdir } from "node:os";
 import { removePiApiKey } from "../lib/piAuthStore.ts";
@@ -698,8 +698,12 @@ export class PiHarness implements Harness {
     // withPersonaEnv returns a fresh copy with turn context and non-interactive defaults;
     // the spread guarantees we can freely assign child-specific vars without mutating parent state.
     const childEnv = { ...withPersonaEnv(spawnEnv, req.persona, req.conversation, req.turnId, req.scratchDir) };
-    if (req.streamModelStatus && this.config.mode === "native") childEnv[ENV_PI_MODEL_STATUS] = "1";
-    else delete childEnv[ENV_PI_MODEL_STATUS];
+    delete childEnv[ENV_PI_HISTORY_CHARS];
+    if (req.streamModelStatus && this.config.mode === "native") {
+      childEnv[ENV_PI_MODEL_STATUS] = "1";
+      const thisTurn = renderConversationPayload({ history: [], turnContext: req.turnContext, userMessage: req.userMessage });
+      childEnv[ENV_PI_HISTORY_CHARS] = String(Math.max(0, payload.length - thisTurn.length));
+    } else delete childEnv[ENV_PI_MODEL_STATUS];
     // Steering rides the embedded engine's built-in extension, so only native mode.
     const steering = this.config.mode === "native" ? req.steering : undefined;
     delete childEnv[ENV_PI_STEER_FILE];
