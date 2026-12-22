@@ -178,6 +178,15 @@
   }
   bindAppearance("compact", "data-compact");
   bindAppearance("retro", "data-retro");
+  // Development has an address of its own and cannot read this app's settings: give its links the theme.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest?.("a[href]");
+    if (!a) return;
+    const url = new URL(a.href, location.href);
+    if (url.origin !== location.origin || !/^\/development(\/|$)/.test(url.pathname)) return;
+    url.searchParams.set("retro", document.documentElement.hasAttribute("data-retro") ? "1" : "0");
+    a.href = url.href;
+  }, true);
 
   /** Report a client-side problem to the server log (read-aloud debugging). */
   function clientLog(event, detail) {
