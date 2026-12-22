@@ -81,6 +81,11 @@
 
   let info = { persona: "", voice: false, maxImages: 6 };
   let current = null; // The in-flight turn and its chat element.
+  let shownHistory = [];
+  let loadingHistorySnapshot = false;
+  let historyRefreshPending = false;
+  let historyRefreshRequest = 0;
+  let pushRefreshTimer;
   const completedTraces = new WeakMap(); // Live details belong to the open page.
   let pending = [];   // [{ blob, url }]
   let busy = false;
@@ -100,7 +105,8 @@
       },
       image(token) {
         const href = String(token.href || "");
-        if (!/^https?:/i.test(href)) return esc(token.text || "");
+        const attachment = /^api\/file\/[0-9a-f]{16}\.(?:jpg|png|gif|webp)$/.test(href);
+        if (!attachment && !/^https?:/i.test(href)) return esc(token.text || "");
         return `<img src="${esc(href)}" alt="${esc(token.text || "")}">`;
       },
       code(token) {
@@ -471,6 +477,7 @@
   }
 
   function renderHistory(messages) {
+    shownHistory = messages;
     if (current) recoverCompletedTrace(messages);
     const traces = Array.from(log.children, (el) => ({ el, trace: completedTraces.get(el) }))
       .filter(({ trace }) => trace);
@@ -539,6 +546,7 @@
 
   // ---------- live turn ----------
   function beginTurn(turnId, user, at) {
+    historyRefreshRequest++;
     log.appendChild(userEl(user, at));
     const el = assistantEl("", 0);
     el.querySelector(".body").classList.add("cursor");
@@ -621,16 +629,9 @@
     }
     current = null;
     setBusy(false);
+    if (historyRefreshPending) refreshHistory();
   }
 
-  function applySnapshot(t) {
-    if (!t) { endTurn(); return; }
-    if (current?.turnId !== t.turnId) {
-      if (current) endTurn();
-      beginTurn(t.turnId, t.user, t.at);
-      speech.begin(t.turnId, t.user?.text, t.text);
-    }
-    current.text = t.text; current.thinking = t.thinking;
   // ---------- steering ----------
   // Instructions added while a reply runs. Pi takes a steer after the current
   // step's tool calls finish (never mid-generation), a queued one when the
@@ -690,7 +691,16 @@
   }
   queueBtn.onclick = () => sendSteer("queue");
 
+  function applySnapshot(t) {
+    if (!t) { endTurn(); return; }
+    if (current?.turnId !== t.turnId) {
+      if (current) endTurn();
+      beginTurn(t.turnId, t.user, t.at);
+      speech.begin(t.turnId, t.user?.text, t.text);
+    }
+    current.text = t.text; current.thinking = t.thinking;
     current.tools = t.tools.map((x) => ({ title: x.title, ms: x.ms }));
+    for (const s of t.steers || []) showSteer(s);
     speech.update(current.turnId, current.text); // text that streamed while away
     setActivity(t.status || "Working…");
     paint();
@@ -699,7 +709,6 @@
   // ---------- status dot ----------
   // Green: connected and every server behind a reply is up. Yellow: the
   // voice is down. Red: no connection, or the model is down. Tap for details.
-    for (const s of t.steers || []) showSteer(s);
   let connected = false, checks = [];
   function showStatus() {
     const down = checks.filter((c) => !c.ok).map((c) => c.name);
@@ -748,6 +757,8 @@
       // Events arriving during history load belong after this snapshot.
       const queued = [];
       pendingEvents = queued;
+      loadingHistorySnapshot = true;
+      historyRefreshRequest++;
       const messages = await fetchHistory();
       if (pendingEvents !== queued) return;
       pendingEvents = undefined;
@@ -765,6 +776,8 @@
       }
       applySnapshot(turn);
       for (const { apply, data } of queued) apply(data);
+      loadingHistorySnapshot = false;
+      if (historyRefreshPending) refreshHistory();
     });
     on("turn.start", (d) => beginTurn(d.turnId, d.user, d.at));
     on("text", (d) => {
@@ -796,6 +809,7 @@
       if (!current || d.turnId !== current.turnId) return;
       endTurn(undefined, d.message);
     });
+    on("steer", (d) => showSteer(d.steer));
     on("notice", (d) => { log.appendChild(noticeEl(d.text)); scroll(true); });
   }
 
@@ -808,7 +822,6 @@
     } catch { /* offline; keep what is shown */ }
     finally { clearTimeout(timeout); }
   }
-    on("steer", (d) => showSteer(d.steer));
 
   // ---------- composer ----------
   // Keep the static shell's suggestions aligned with TELEGRAM_BOT_COMMANDS.
@@ -934,15 +947,34 @@
     });
   }
 
+  let preparingImages = false;
+  async function addImages(files) {
+    if (preparingImages) return;
+    preparingImages = true;
+    try {
+      for (const file of files.slice(0, Math.max(0, info.maxImages - pending.length))) {
+        const blob = await prepareImage(file);
+        if (!/^(image\/(jpeg|png|webp|gif))$/.test(blob.type)) {
+          toast("Use a JPEG, PNG, WebP or GIF image.");
+          continue;
+        }
+        pending.push({ blob, url: URL.createObjectURL(blob) });
+      }
+      renderPreviews();
+    } finally { preparingImages = false; }
+  }
   $("attach").onclick = () => fileEl.click();
-  fileEl.onchange = async () => {
-    for (const f of [...fileEl.files].slice(0, info.maxImages - pending.length)) {
-      const blob = await prepareImage(f);
-      pending.push({ blob, url: URL.createObjectURL(blob) });
-    }
+  fileEl.onchange = () => {
+    const files = [...fileEl.files];
     fileEl.value = "";
-    renderPreviews();
+    void addImages(files);
   };
+  textEl.addEventListener("paste", (event) => {
+    const files = [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    void addImages(files);
+  });
 
   async function post(path, body) {
     try {
@@ -1008,7 +1040,10 @@
       scroll(true);
       return;
     }
+    if (preparingImages) { toast("Preparing photos. Try sending again in a moment."); return; }
+    if (busy && pending.length) { toast("Send the photos after this reply finishes, or stop the reply first."); return; }
     if (!text && pending.length === 0) return;
+    if (busy && !text.startsWith("/")) { await sendSteer("steer"); return; }
     const fd = new FormData();
     fd.set("text", text);
     // Tell the model the text was dictated, and that its reply will be heard.
@@ -1021,7 +1056,6 @@
     pending = []; renderPreviews(); dictated = false;
     const r = await post("api/message", fd);
     if (!r.ok && !r.command) {
-    if (busy && !text.startsWith("/")) { await sendSteer("steer"); return; }
       textEl.value = text; autosize(); dictated = wasDictated;
       if (document.activeElement === textEl) showCommandMenu();
       pending = sent; renderPreviews();
@@ -1361,7 +1395,13 @@
       fetch("api/presence", { method: "POST", body, keepalive: true }).catch(() => {});
     }
   }
-  document.addEventListener("visibilitychange", reportPresence);
+  document.addEventListener("visibilitychange", () => {
+    reportPresence();
+    if (!document.hidden) refreshHistory();
+  });
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) refreshHistory();
+  });
   window.addEventListener("pagehide", reportPresence);
   reportPresence();
 
@@ -1380,9 +1420,12 @@
     connect();
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("sw.js").catch(() => {});
-      // A push arrived while the app is open: show it in the chat now.
       navigator.serviceWorker.addEventListener("message", (e) => {
-        if (e.data?.type === "push") refreshHistory();
+        if (e.data?.type !== "push") return;
+        refreshHistory();
+        // The push can reach the phone before the sender saves the chat row.
+        clearTimeout(pushRefreshTimer);
+        pushRefreshTimer = setTimeout(refreshHistory, 2000);
       });
     }
     setupNotifications();
@@ -1390,9 +1433,18 @@
 
   // ---------- notifications (Web Push) ----------
   async function refreshHistory() {
-    if (current) return; // A live turn owns the log; the next reconnect catches up.
+    historyRefreshPending = true;
+    if (current || loadingHistorySnapshot || document.hidden) return;
+    const request = ++historyRefreshRequest;
     const messages = await fetchHistory();
-    if (messages && !current) renderHistory(messages);
+    if (request !== historyRefreshRequest || current || document.hidden || !messages) return;
+    historyRefreshPending = false;
+    // Keep the existing chat elements when the fetch brings no new rows.
+    const changed = messages.length !== shownHistory.length || messages.some((message, index) => {
+      const shown = shownHistory[index];
+      return message.at !== shown.at || message.role !== shown.role || message.text !== shown.text;
+    });
+    if (changed) renderHistory(messages);
   }
 
   const notifyBtn = $("notify");

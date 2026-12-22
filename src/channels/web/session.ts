@@ -308,6 +308,13 @@ export function createWebSession(input: WebSessionInput): WebSession {
       persona: input.persona,
       conversation,
       userMessage: harnessText,
+      systemPromptSuffix:
+        "To send an image requested by this Web chat, use your existing local file tools. " +
+        "Copy the actual JPEG, PNG, GIF or WebP to this conversation's attachment folder " +
+        `${JSON.stringify(input.inboxDir)} (create the folder if needed). ` +
+        "Use the first 16 lowercase hex characters of its SHA-256 as the filename, plus .jpg, .png, .gif or .webp. " +
+        "Then include Markdown ![description](api/file/<filename>) in your answer. " +
+        "Only copy an image the user has asked you to share in this conversation.",
       ...(imagePaths?.length ? { imagePaths } : {}),
       agentDir: input.agentDir,
       workingDir: homedir(),
