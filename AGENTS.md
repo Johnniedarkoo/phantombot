@@ -175,7 +175,7 @@ phantombot/
 │       ├── logger.ts io.ts configWriter.ts envFile.ts format.ts
 │       ├── tuiGate.ts        # bare-invocation classifier: tui / repl / usage (TTY-based, never argv-based)
 │       ├── personaComplete.ts # the ONE "is this phantom finished?" predicate, shared with doctor
-│       ├── coderSwap.ts chattiness.ts  # per-conversation overrides: coding-brain swap + progress-bubble on/off (JSON state under xdgStateHome)
+│       ├── coderSwap.ts chattiness.ts  # per-conversation overrides: coding-brain swap + progress-bubble on/off (JSON state under xdgStateHome; coder override has a 30-day sliding idle TTL)
 │       ├── threatJudge.ts    # tool-less untrusted-input judge (see "Security perimeter")
 │       ├── redact.ts         # secret redaction for log lines + task_runs audit table
 │       ├── platform.ts       # cross-platform service-manager router (systemd ↔ launchd ↔ Task Scheduler)

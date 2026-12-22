@@ -666,8 +666,9 @@ function handleRestart(ctx: SlashCommandContext): SlashCommandResult {
  *   - off     → never auto-swap here (stay on the primary)
  *   - default → clear the override; defer to the scorer again
  *
- * Persistent (no idle expiry). `/coder` with no arg forces on; use `/coder off`
- * to disable the swap for this chat.
+ * Long-lived (30-day idle expiry). `/coder` with no arg forces on; use
+ * `/coder off` to disable the swap for this chat. Active turns refresh the
+ * sliding window.
  */
 async function handleCoderSwap(
   arg: string,

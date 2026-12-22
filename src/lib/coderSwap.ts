@@ -39,12 +39,10 @@
  * MANUAL OVERRIDE: `/coder` forces the coding brain on for a conversation,
  * `/nocoder` forces it off, `/coder default` clears back to scoring. The
  * override wins over the score, mirroring the `/viewcoder` store shape (see
- * viewCoder.ts) — but it DECAYS on a sliding idle timeout rather than latching
- * forever (see the store below). `/coder` is a temporary escalation of the
- * coding brain to primary; once the conversation goes idle past the TTL it
- * releases and the per-turn scorer is back in charge. A month-long stuck
- * override forcing every conversational turn onto the coding model is exactly
- * the failure this decay prevents.
+ * viewCoder.ts) — but it DECAYS on a sliding one-month idle timeout rather
+ * than latching forever. `/coder` is a long-lived escalation of the coding
+ * brain to primary; once the conversation goes idle past the TTL it releases
+ * and the per-turn scorer is back in charge.
  */
 
 import { readFile } from "node:fs/promises";
@@ -508,12 +506,12 @@ export function normalizeCoderSwapRequest(
  * The override releases after this long with no conversation activity. Each turn
  * that consults the override refreshes `touchedAt`, so a live coding session
  * survives, but the moment the conversation goes idle past the TTL it drops back
- * to the scorer. Same 10-minute window as reply-mode: `/coder` is a temporary
- * escalation, not a persistent mode, so once it releases the scorer decides each
- * turn on its own (and may re-escalate on its own if the recent turns are still
- * code-shaped).
+ * to the scorer. The month-long window keeps `/coder` active across ordinary
+ * gaps while still preventing an abandoned override from lasting forever.
  */
-export const DEFAULT_CODER_SWAP_OVERRIDE_TTL_MS = 600_000;
+/** Thirty days of conversation inactivity; active reads slide this window. */
+export const DEFAULT_CODER_SWAP_OVERRIDE_TTL_MS =
+  30 * 24 * 60 * 60 * 1000;
 
 interface StoredOverride {
   mode: CoderSwapMode;

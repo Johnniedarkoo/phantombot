@@ -388,19 +388,29 @@ describe("override decay (sliding idle TTL)", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  test("default: 10 min idle TTL (mirrors reply-mode)", () => {
-    expect(DEFAULT_CODER_SWAP_OVERRIDE_TTL_MS).toBe(600_000);
+  test("default: 30 day idle TTL", () => {
+    expect(DEFAULT_CODER_SWAP_OVERRIDE_TTL_MS).toBe(
+      30 * 24 * 60 * 60 * 1000,
+    );
   });
 
   test("live within idle window", async () => {
     await setCoderSwapOverride({ ...who, mode: "on", now: t0 });
-    expect(await getCoderSwapOverride({ ...who, now: at(9 * MIN) })).toBe("on");
+    expect(
+      await getCoderSwapOverride({
+        ...who,
+        now: at(29 * 24 * 60 * MIN),
+      }),
+    ).toBe("on");
   });
 
   test("releases after idle TTL with no activity", async () => {
     await setCoderSwapOverride({ ...who, mode: "on", now: t0 });
     expect(
-      await getCoderSwapOverride({ ...who, now: at(11 * MIN) }),
+      await getCoderSwapOverride({
+        ...who,
+        now: at(31 * 24 * 60 * MIN),
+      }),
     ).toBeUndefined();
     // Expired entry is pruned from disk on read.
     const raw = JSON.parse(await readFile(coderSwapStatePath(), "utf8"));
