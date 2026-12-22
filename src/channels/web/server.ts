@@ -40,7 +40,7 @@ import { voiceUnavailableMessage } from "../core/prompts.ts";
 import { inboxDir } from "../telegram/parse.ts";
 import { isKnownCommand, isUnknownCommand, unknownCommandReply } from "../../tui/slash.ts";
 import { EMBEDDED_APP } from "./assets.ts";
-import { authorizeWebRequest } from "./auth.ts";
+import { authorizeWebRequest, isForeignWrite } from "./auth.ts";
 import {
   addSubscription,
   loadOrCreateVapidKeys,
@@ -502,6 +502,10 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     }
     const url = new URL(req.url);
     const path = url.pathname;
+    if (isForeignWrite(req)) {
+      log.warn("web: request refused", { reason: "sent by another page", path, origin: req.headers.get("origin") });
+      return new Response("forbidden", { status: 403 });
+    }
     const session = sessionFor(auth.login);
     try {
       if (req.method === "GET" && !path.startsWith("/api/")) return await staticFile(path);

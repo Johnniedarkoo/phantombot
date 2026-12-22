@@ -236,6 +236,33 @@ describe("web handler", () => {
     expect(r2.status).toBe(403);
   });
 
+  test("refuses writes sent by another page, and starts no turn", async () => {
+    const { run, calls } = scripted([{ type: "done", finalText: "hi", harnessId: "pi" } as unknown as HarnessChunk]);
+    const handle = handlerWith(run);
+    const send = (headers: Record<string, string>, path = "/api/message") => {
+      const body = new FormData();
+      body.set("text", "hello");
+      return handle(req(path, { method: "POST", body, headers }), LOOP);
+    };
+    const foreign: Record<string, string>[] = [
+      { origin: "https://evil.example" },
+      { origin: "http://127.0.0.1:9445" }, // same machine, other port
+      { origin: "null" },
+      { origin: "http://127.0.0.1:7790", "sec-fetch-site": "same-site" },
+      { "sec-fetch-site": "cross-site" },
+    ];
+    for (const headers of foreign) {
+      for (const path of ["/api/message", "/api/steer", "/api/stop", "/api/presence", "/api/push/subscribe"]) {
+        expect((await send(headers, path)).status).toBe(403);
+      }
+    }
+    expect(calls.length).toBe(0);
+    // The app itself: same host, whatever the scheme in front of Serve.
+    expect((await send({ origin: "https://127.0.0.1:7790", "sec-fetch-site": "same-origin" })).status).toBe(202);
+    // Reads stay open to links from elsewhere.
+    expect((await handle(req("/", { headers: { "sec-fetch-site": "cross-site" } }), LOOP)).status).toBe(200);
+  });
+
   test("serves the embedded app", async () => {
     const h = handlerWith(scripted([]).run);
     const r = await h(req("/"), LOOP);

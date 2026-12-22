@@ -77,8 +77,9 @@ can speak, and the ring/silent switch can mute it.
 The backend listens on loopback only. Tailscale Serve is the front door and
 the identity: Serve adds `Tailscale-User-Login` to every request, and only the
 logins you list are let in. An allowed login is the owner (trusted, slash
-commands allowed); anyone else gets 403. Turn it on in the persona's
-`config.toml`:
+commands allowed); anyone else gets 403. Messages and other changes are only
+accepted from the app's own page: another site open on the same phone gets 403.
+Turn it on in the persona's `config.toml`:
 
 ```toml
 [channels.web]

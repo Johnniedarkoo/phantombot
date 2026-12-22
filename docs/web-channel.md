@@ -52,6 +52,9 @@ allowed_logins = ["you@github"]    # Tailscale-User-Login values = trusted princ
   else → 403. No relay/untrusted tier in milestone 1.
 - Requests from loopback without the header (e.g. a local curl) are refused
   unless `PHANTOMBOT_WEB_DEV_LOGIN` is set — used only for local testing.
+- Writes must come from the app's own page (`Origin` host equal to `Host`, and
+  `Sec-Fetch-Site: same-origin` when sent), else 403. Serve attaches the identity
+  to every request from the owner's devices, whichever page sent it.
 - Serve on a new port **:9443** (`tailscale serve --bg --https=9443
   http://127.0.0.1:7790`); existing :443/:8443/:10006/:10443 untouched.
 
