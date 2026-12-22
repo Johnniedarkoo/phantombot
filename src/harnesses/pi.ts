@@ -322,10 +322,6 @@ export class PiHarness implements Harness {
       return;
     }
     const basalt = backend === "basalt";
-    if (basalt && req.imagePaths?.length) {
-      yield { type: "error", recoverable: false, error: "The Basalt route is text-only. Select llama.cpp for image input." };
-      return;
-    }
     const imageArgs: string[] = [];
     if (this.config.mode === "native" && req.imagePaths?.length) {
       const { detectSupportedImageMimeTypeFromFile } = await import("@earendil-works/pi-coding-agent");
