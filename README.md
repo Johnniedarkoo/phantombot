@@ -12,6 +12,41 @@ Code, or Codex installation. The harness keeps its own tools; Phantombot owns
 the runtime around it: identity, memory, channels, trust, scheduling, voice,
 and updates.
 
+## About this fork
+
+A personal fork of [phantomyard/phantombot](https://github.com/phantomyard/phantombot),
+based on v1.1.430 and tuned for local models on one PC. The branch in use is
+`local/web-channel`. The install script below installs upstream's release; to
+get this version, clone that branch and [build it](#build-and-embed):
+`git clone -b local/web-channel https://github.com/Johnniedarkoo/phantombot.git`.
+
+**Added**
+
+- **Web chat:** the server for a private phone app, with live thinking, photos,
+  push messages, steering while it works, and search ([notes](docs/web-channel.md)).
+- **Voice in the web chat:** dictation, read-aloud in the persona's voice, and
+  hands-free mode.
+- **Agent room:** a public-context channel in which the persona has no tools.
+- **Google sign-in:** Gmail and Calendar over MCP, with the keys in the vault.
+- **Local models:** keyless llama.cpp, automatic context size, a Basalt route,
+  and separate slots for chat, background work and the threat judge.
+- **Speed:** a prompt cache that survives restarts, and reading the chat ahead.
+- **Reliability:** recovery from empty answers, longer limits for productive
+  turns, and more Pi diagnostics.
+- **Small extras:** `task skip`, `--confirm` to cancel a recurring task that has
+  run, and `/model` aliases.
+
+**Changed**
+
+- A clear request is the go-ahead; the prompt does not count tool calls.
+- The persona does not search for credentials outside its environment, vault and
+  notes. It asks.
+- Replies that are read aloud are in English, because the voice is.
+- Self-update is off for source builds.
+
+**Not included:** upstream work after v1.1.430, such as the newer PhantomChat
+features, Phantomyard Desktop, the Rust port and newer Pi versions.
+
 ## Highlights
 
 | | |
