@@ -195,6 +195,9 @@ is back on screen. The device voice pauses in the background.
 The server voice makes a whole piece before any of it plays, so a long first
 sentence (80+ characters) is split at its first clause break: the first audio
 starts about a second sooner and the rest is made while it plays.
+The persona's voice speaks English only, so a message sent with read-aloud on
+tells the model to reply in English (`SPOKEN_NOTE`); every other reply follows
+the language of the message.
 While read-aloud is waiting on or reading a reply, and while hands-free is
 on, the app holds a screen wake lock (`navigator.wakeLock`), so the screen
 does not sleep and hide the app mid-reply. It is released a few seconds after

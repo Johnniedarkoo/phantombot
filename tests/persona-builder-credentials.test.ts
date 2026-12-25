@@ -1,17 +1,12 @@
 /**
- * Tests for the always-on credential discovery + persistence section.
+ * Tests for the always-on credentials section.
  *
  * Lives in every persona's system prompt — same rationale as the memory
- * tools section. The agent must consistently know where to look for
- * credentials and how to persist new ones, regardless of which persona
- * is loaded.
+ * tools section. The agent must consistently know where credentials are and
+ * how to save one, regardless of which persona is loaded.
  *
- * Framing: the section presents the phantombot VAULT (write via
- * `phantombot vault set`) as the canonical store — a *convenience layer*,
- * not a cage. The agent must be free to scan creatively for credentials
- * wherever they live, and to file what's worth keeping. These tests pin
- * both halves: starter spots are documented (fast path), AND the section
- * explicitly licenses follow-your-nose discovery with concrete examples.
+ * The other half is a limit: it looks in the vault and its own notes, lets
+ * tools use their own sign-in, and otherwise asks. It never goes hunting.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -33,21 +28,9 @@ describe("buildSystemPrompt — credentials section", () => {
       channelCtx,
     );
     expect(prompt).toContain("# Credentials");
-    // The three structural subsections of the new layout.
-    expect(prompt).toContain("Where to look first");
-    expect(prompt).toContain("Follow your nose");
-    expect(prompt).toContain("Persistence");
-    expect(prompt).toContain("Last resort");
-  });
-
-  test("frames the store as a convenience layer, not a cage", () => {
-    // The literal phrase is load-bearing. It's how the agent learns
-    // that the vault is a place to *file* credentials, not a
-    // wall around them. If you change the wording, update both here
-    // and the persona docs at the same time.
-    expect(CREDENTIALS_SECTION).toMatch(/convenience layer/i);
-    // Tolerate the possible \n between "not a" and "cage" from prose wrapping.
-    expect(CREDENTIALS_SECTION).toMatch(/not a\s+cage/i);
+    expect(prompt).toContain("## Where to look");
+    expect(prompt).toContain("## Not there? Ask");
+    expect(prompt).toContain("## Saving one");
   });
 
   test("names the vault as the canonical, always-used secrets store", () => {
@@ -57,37 +40,23 @@ describe("buildSystemPrompt — credentials section", () => {
     expect(CREDENTIALS_SECTION).toMatch(/encrypted/i);
   });
 
-  test("documents the starter-spots fast path with vault, ssh, shell, memory, KB", () => {
+  test("lists where to look: environment, vault, a tool's own sign-in, notes", () => {
     expect(CREDENTIALS_SECTION).toContain("process.env");
-    // The canonical store is the vault now; ~/.env only survives as a
-    // pointer note explaining where secrets moved.
-    expect(CREDENTIALS_SECTION).toMatch(/vault/i);
-    expect(CREDENTIALS_SECTION).toContain("~/.ssh/");
-    expect(CREDENTIALS_SECTION).toContain("~/.bashrc");
+    expect(CREDENTIALS_SECTION).toContain("phantombot vault list");
     expect(CREDENTIALS_SECTION).toContain("phantombot memory search");
-    // Marked as the *fast path*, not an exhaustive prescription.
-    expect(CREDENTIALS_SECTION).toMatch(/starter spots/i);
-    expect(CREDENTIALS_SECTION).toMatch(/not exhaustive/i);
+    expect(CREDENTIALS_SECTION).toMatch(/Run the tool; don't open its key or token\s+files/);
   });
 
-  test("explicitly licenses follow-your-nose discovery with concrete sources", () => {
-    // The whole point of this PR — the agent must understand it's free
-    // (and encouraged) to scan beyond the starter list. We pin a few
-    // canonical second-tier sources so the message stays concrete.
-    expect(CREDENTIALS_SECTION).toMatch(/Follow your nose/i);
-    expect(CREDENTIALS_SECTION).toMatch(/git history/i);
-    expect(CREDENTIALS_SECTION).toMatch(/keychain|password manager/i);
-    expect(CREDENTIALS_SECTION).toMatch(/shell history/i);
-    // Resourceful before asking is the explicit instruction.
-    expect(CREDENTIALS_SECTION).toMatch(/be resourceful/i);
+  test("does not license a hunt: elsewhere is off limits, and it asks instead", () => {
+    const limit = CREDENTIALS_SECTION.slice(CREDENTIALS_SECTION.indexOf("## Not there? Ask"));
+    expect(limit).toMatch(/Do not search anywhere else/);
+    for (const place of [/browser profiles/, /keychains/, /password\s+managers/, /git history/, /other personas'/]) expect(limit).toMatch(place);
+    expect(CREDENTIALS_SECTION).not.toMatch(/follow your nose|resourceful|scan widely|lazy path|not a\s+cage/i);
   });
 
-  test("invites the agent to file credentials it discovers in the wild", () => {
-    // Proactive harvest: if the agent finds something useful in the
-    // course of other work, save it for next time.
-    // Tolerate prose-wrap newlines between the words.
-    expect(CREDENTIALS_SECTION).toMatch(/discover[^.]*in\s+the\s+wild/is);
-    expect(CREDENTIALS_SECTION).toMatch(/save it/i);
+  test("a secret it comes across is not used or collected", () => {
+    expect(CREDENTIALS_SECTION).toMatch(/come across a secret[^.]*don't use it, copy it\s+or save it/);
+    expect(CREDENTIALS_SECTION).not.toMatch(/in\s+the\s+wild/i);
   });
 
   test("documents the vault set/get/list/unset CLI as the safe-write path", () => {
@@ -106,18 +75,10 @@ describe("buildSystemPrompt — credentials section", () => {
     expect(CREDENTIALS_SECTION).toContain("Do not\necho the value back");
   });
 
-  test("frames asking the user as the *last resort*, not the first move", () => {
-    // The old wording said "If nothing turns up across all six, then
-    // ask the user." which read like a prescription. The new wording
-    // makes it explicit that asking-without-scanning is the lazy path.
-    expect(CREDENTIALS_SECTION).toMatch(/last resort/i);
-    expect(CREDENTIALS_SECTION).toMatch(/lazy path/i);
-  });
-
   test("does not document phantombot notify (lives in NOTIFICATION_SECTION)", () => {
     // `phantombot notify` was previously misfiled under credentials. It
     // belongs to its own section now — credentials stays focused on
-    // secret discovery and persistence.
+    // finding and saving secrets.
     expect(CREDENTIALS_SECTION).not.toContain("phantombot notify");
   });
 

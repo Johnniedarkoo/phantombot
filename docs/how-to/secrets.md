@@ -23,3 +23,8 @@ unrecoverable.
 Phantombot injects the active persona's vault into the harness environment at
 spawn time. A newly saved credential is therefore available to the next turn
 without copying it into global `process.env` or restarting the service.
+
+A persona looks for a credential in its environment, its vault and its notes,
+and lets tools such as `git`, `gh` and `ssh` use their own sign-in. If it is not
+there, it asks you. It does not search browser profiles, keychains, password
+managers or history, and it does not collect secrets it happens to see.

@@ -224,6 +224,9 @@ describe("web session helpers", () => {
     expect(harnessTextFor("hoi", [], { dictated: true })).toBe(`hoi\n\n${DICTATED_NOTE}`);
     expect(harnessTextFor("hi", ["/a/1.jpg"], { spoken: true })).toBe(`hi\n\n[attached: /a/1.jpg]\n${SPOKEN_NOTE}`);
     expect(harnessTextFor("hi", [], { dictated: false, spoken: false })).toBe("hi");
+    // The app's voice speaks English only; only a reply that is read aloud is bound to it.
+    expect(harnessTextFor("hoi", [], { spoken: true })).toContain("Reply in English");
+    expect(harnessTextFor("hoi", [], { dictated: true })).not.toContain("English");
   });
 });
 

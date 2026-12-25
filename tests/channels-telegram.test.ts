@@ -2573,11 +2573,11 @@ describe("runTelegramServer system-prompt suffixes", () => {
     // The chat-style instruction is always applied for Telegram turns.
     expect(prompt).toContain("Reply style (chat)");
     // The confirm gate is injected by the orchestrator on every interactive
-    // turn, Telegram included — with the threshold at more than THREE tool
-    // calls and an explicit "the user outranks this" clause (invariant 29).
+    // turn, Telegram included — a clear request is the go-ahead, with an
+    // explicit "the user outranks this" clause (invariant 29).
     expect(prompt).toContain("Confirm before long jobs");
-    expect(prompt).toContain("outline your plan");
-    expect(prompt).toContain("more than three tool calls");
+    expect(prompt).toContain("Outline your plan");
+    expect(prompt).toContain("is the go-ahead");
     expect(prompt).toContain("This is a default, not a cage");
     // ...and the 50-word answer-length rule travels with it.
     expect(prompt).toContain("50 words or");

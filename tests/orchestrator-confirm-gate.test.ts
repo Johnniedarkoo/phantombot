@@ -114,10 +114,16 @@ describe("confirm-before-long-jobs overlay", () => {
     expect(prompt).toContain("Confirm before long jobs");
   });
 
-  test("the threshold is more than three tool calls, not more than one", async () => {
+  test("a clear request is the go-ahead — no counting of tool calls", async () => {
     const prompt = await promptFor({});
-    expect(prompt).toContain("more than three tool calls");
-    expect(prompt).not.toContain("more than one tool call");
+    expect(prompt).toMatch(/clear request from the user is the go-ahead, however many steps/);
+    expect(prompt).not.toMatch(/than \w+ tool calls?/);
+  });
+
+  test("still asks before its own ideas and before unasked irreversible steps", async () => {
+    const prompt = await promptFor({});
+    expect(prompt).toContain("it is your own idea");
+    expect(prompt).toMatch(/deleting, sending, publishing, pushing code/);
   });
 
   test("the block says the user can override it — #443's complaint", async () => {
@@ -196,7 +202,7 @@ describe("no escalate rule on either side", () => {
 
   test("the confirm list keeps its own 'cannot easily undo' trigger", () => {
     expect(CONFIRM_BEFORE_LONG_JOBS_INSTRUCTION).toContain(
-      "anything that changes state you cannot easily undo",
+      "a step you cannot easily undo",
     );
     expect(CONFIRM_BEFORE_LONG_JOBS_INSTRUCTION).toContain(
       "a destructive step",

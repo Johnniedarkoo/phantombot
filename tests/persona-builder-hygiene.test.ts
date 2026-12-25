@@ -66,13 +66,11 @@ describe("buildSystemPrompt — local hygiene section", () => {
 
   /**
    * The prompt is ONE document. `CREDENTIALS_SECTION` is injected immediately
-   * after this section and explicitly sends the agent to look in ~/.ssh, shell
-   * exports, OS keychains and service unit `Environment=` lines, calling the
-   * vault "a convenience layer, not a cage". An absolute "secrets live ONLY in
-   * the vault" line here would outrank that later, more permissive text and
-   * could get legitimate SSH keys or service credentials treated as hygiene
-   * violations — moved, deleted, or refused. So the combined prompt must never
-   * make a vault-exclusivity claim.
+   * after this section and lets git, gh and ssh use their own keys and config.
+   * An absolute "secrets live ONLY in the vault" line here would contradict
+   * that and could get legitimate SSH keys or service credentials treated as
+   * hygiene violations — moved, deleted, or refused. So the combined prompt
+   * must never make a vault-exclusivity claim.
    */
   test("does not contradict the credential contract injected after it", () => {
     const prompt = buildSystemPrompt(persona, channelCtx);
@@ -81,8 +79,7 @@ describe("buildSystemPrompt — local hygiene section", () => {
 
     expect(LOCAL_HYGIENE_SECTION).not.toMatch(/secrets? (?:live|belong|are|go|exist)[^.]*only/i);
     expect(LOCAL_HYGIENE_SECTION).not.toMatch(/only (?:place|store|home)[^.]*vault/i);
-    // The hygiene text must not forbid the stores the credential contract
-    // sends the agent to read.
+    // The hygiene text stays out of what the credential contract decides.
     expect(LOCAL_HYGIENE_SECTION).not.toMatch(/ssh|keychain|password manager|environment=/i);
   });
 

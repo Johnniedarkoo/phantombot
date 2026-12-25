@@ -199,7 +199,8 @@ export interface WebSpeechContext {
 export const DICTATED_NOTE =
   "[dictated: this message was spoken and transcribed by speech recognition; it may contain recognition errors]";
 export const SPOKEN_NOTE =
-  "[read aloud: the app speaks your reply with text-to-speech. Write for listening: short, natural spoken sentences; " +
+  "[read aloud: the app speaks your reply with an English-only voice. Reply in English, whatever language the message is in. " +
+  "Write for listening: short, natural spoken sentences; " +
   "no markdown, headings, tables, lists, code, links or emoji. Put anything that must be read on screen in a short " +
   "separate line and say so.]";
 
