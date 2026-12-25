@@ -51,6 +51,7 @@ import {
   removeSubscription,
 } from "./push.ts";
 import { chatModelId, chatSlot, personaStamp, ReadAhead } from "./readAhead.ts";
+import { MAX_QUERY_CHARS, readChat, searchableChats, searchChats } from "./search.ts";
 import {
   createWebSession,
   harnessTextFor,
@@ -284,6 +285,8 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     }
     return s;
   };
+
+  const chatsOf = (login: string) => searchableChats(input.config, input.persona, login, input.settings.allowedLogins);
 
   const readAhead = startReadAhead();
   function startReadAhead(): ReadAhead | undefined {
@@ -570,6 +573,23 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         });
       }
       if (req.method === "GET" && path === "/api/status") return json(await backendStatus());
+      // POST: what someone looks for does not belong in an address.
+      if (req.method === "POST" && path === "/api/search") {
+        const body = (await req.json().catch(() => ({}))) as { query?: unknown; before?: unknown };
+        const query = typeof body.query === "string" ? body.query : "";
+        if (query.length > MAX_QUERY_CHARS) return json({ error: "query too long" }, 413);
+        const before = typeof body.before === "number" ? body.before : undefined;
+        return json(await searchChats(input.memory, input.persona, chatsOf(auth.login), query, before));
+      }
+      if (req.method === "GET" && path === "/api/history" && url.searchParams.has("chat")) {
+        const chat = url.searchParams.get("chat");
+        const conversation = chat === "web" || chat === "telegram" ? chatsOf(auth.login)[chat] : undefined;
+        const kind = (["around", "before", "after"] as const).find((k) => url.searchParams.has(k));
+        const id = Number(kind && url.searchParams.get(kind));
+        if (!conversation || !kind || !Number.isSafeInteger(id)) return json({ error: "not found" }, 404);
+        const place = kind === "around" ? { around: id } : kind === "before" ? { before: id } : { after: id };
+        return json(await readChat(input.memory, input.persona, conversation, place));
+      }
       if (req.method === "GET" && path === "/api/history") {
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 60));
         return json({ messages: await session.history(limit) });

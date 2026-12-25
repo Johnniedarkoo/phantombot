@@ -61,6 +61,9 @@ allowed_logins = ["you@github"]    # Tailscale-User-Login values = trusted princ
 ## 3. API + streaming events
 
 - `GET /` PWA; `GET /api/history?limit=80` recent turns from memory.
+- `POST /api/search {query, before?}` messages with every word of the query, newest first, 30 at a time.
+  It covers the login's own web chat, and the private Telegram chat when one login and one Telegram user
+  are allowed. `GET /api/history?chat=web|telegram&around|before|after=<id>` reads the chat around a result.
   Assistant messages can include a completed `trace` with `thinking`,
   `tools`, and `truncated`. Traces live only in daemon memory, up to eight
   turns per login and persona for 30 minutes.
