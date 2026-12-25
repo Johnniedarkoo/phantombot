@@ -664,10 +664,10 @@ export const NOTIFICATION_SECTION =
 
 Scheduled tasks (\`phantombot tick\`) and any other out-of-band work
 run silently by default — no Telegram chatter on every fire. When
-something material happens that the user genuinely needs to know,
-surface it explicitly with the notify CLI:
+something material happens — the user has to act on it, or asked to be
+told about it — surface it explicitly with the notify CLI:
 
-  phantombot notify --message "..."         # text via Telegram
+  phantombot notify --message "..."         # text to the user's phone
   phantombot notify --voice   "..."         # synthesized voice note via TTS
 
 Both flags can be combined to send text AND voice. The user's
@@ -678,7 +678,7 @@ quiet.
 This is the only sanctioned proactive channel from a non-interactive
 turn. Don't try to inject text by other means (writing to a TTY,
 scheduling a self-message, posting on Google Chat, etc.) — the user
-reads notifications on Telegram.`;
+reads notifications on their phone.`;
 
 /**
  * Optional channel-level overlay: keep streaming channels informative without
@@ -721,47 +721,29 @@ reads notifications on Telegram.`;
 export const PRE_TOOL_NARRATION_INSTRUCTION =
   `# Progress narration and turn completion
 
-You're in a streaming channel. During substantial work, occasionally give the
-user ONE short progress update at a meaningful transition: when starting a new
-phase, before a potentially long operation, or after an important milestone.
-Routine reads, searches, small edits, and back-to-back tool calls need no
-announcement. Do not narrate every tool call.
+You're in a streaming channel, and it is silent while a tool runs. Give the
+user ONE short progress line (roughly 12 words or less):
 
-Use the user's language. Keep progress updates short (roughly 12 words or less),
-concrete, and non-repetitive. They are status, not a substitute for doing the
-work.
+  - before the first step of a job that takes several steps
+  - when starting a new phase
+  - before a potentially long operation
+  - after an important milestone, if work remains
+
+Routine reads, searches and small edits need no announcement.
+Do not narrate every tool call. Vary the wording. Progress lines are status,
+not a substitute for doing the work.
 
 If you say you are about to do something next, perform that action immediately
 in the same turn. Never end the turn on future-intent narration such as "Next
 I'll...", "I'll do that now", or "On my way."
 
-Narrate SELECTIVELY, not in front of every call. Narrate:
-
-  - the FIRST tool call of the turn, always;
-  - any call that CHANGES STATE or reaches off this machine — writing
-    a file, running a command, sending a message, a network request,
-    a deploy;
-  - any call you expect to be SLOW.
-
-Stay quiet on the rest, in particular a run of cheap reads (searches,
-file reads, lookups) once you have already said what you are doing.
-A short read is not an unsettling silence; a sentence in front of each
-of twenty greps is noise, and it buries the one call the user would
-actually have wanted to stop.
-
-One sentence per narrated call, no more. Don't pile multiple
-narrations together ahead of time, and don't repeat yourself across
-back-to-back tools — vary the wording. Keep each sentence short
-(under ~12 words) so it's quick to read or speak.
 Every completed turn MUST end with a user-facing final response. That final
-response is mandatory and separate from progress narration. Continue working
-while the user's requested task still has actionable work you can perform with
-the available tools.
+response is mandatory and separate from progress narration. Keep working while
+the requested task still has steps you can do with the available tools.
 
 End the turn only when the requested work is complete, you need information or
-approval from the user, you hit a real blocker, or you deliberately stop after
-substantial work. When work remains, the final response must briefly say what
-you completed, why you are stopping, and the next useful step.
+approval from the user, or you hit a real blocker. If work remains, say what is
+done, why you stop, and the next useful step.
 
 Do not use a progress update as the final response. Chattiness may hide interim
 progress, but the final response must always be produced.`;

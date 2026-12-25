@@ -2587,7 +2587,7 @@ describe("runTelegramServer system-prompt suffixes", () => {
     // model resolved that by narrating once and stopping without ever
     // calling a tool. The orchestrator overlay owns this rule alone.
     expect(prompt).not.toContain("Skip narration");
-    expect(prompt).toContain("Narration before tool calls");
+    expect(prompt).toContain("# Progress narration");
     // The voice-only overlay must NOT leak into text replies.
     expect(prompt).not.toContain("text-to-speech");
     expect(prompt).not.toContain("Reply length (this turn only)");
@@ -2614,7 +2614,7 @@ describe("runTelegramServer system-prompt suffixes", () => {
       oneShot: true,
     });
     const prompt = harness.lastRequest?.systemPrompt ?? "";
-    expect(prompt).toContain("Narration before tool calls");
+    expect(prompt).toContain("# Progress narration");
   });
 
   test("voice-in + voice-out: pre-tool narration is suppressed (one-shot synthesized clip, no live channel to fill)", async () => {
@@ -2653,7 +2653,7 @@ describe("runTelegramServer system-prompt suffixes", () => {
         oneShot: true,
       });
       const prompt = harness.lastRequest?.systemPrompt ?? "";
-      expect(prompt).not.toContain("Narration before tool calls");
+      expect(prompt).not.toContain("# Progress narration");
     } finally {
       (globalThis as unknown as { fetch: typeof fetch }).fetch = originalFetch;
     }
@@ -4390,16 +4390,16 @@ describe("reply-language overlay", () => {
       "Robbie, can you check whether the invoice was paid yesterday?",
       done(),
     );
-    expect(prompt).toContain("Narration before tool calls");
+    expect(prompt).toContain("# Progress narration");
     expect(prompt).not.toContain("whatever language the conversation");
     // #580: the narration block no longer restates the rule, and the rule
     // now sits after it — so the freshest language text the model reads is
     // the single canonical copy, not a restatement naming one language.
-    const narration = prompt.slice(prompt.indexOf("# Narration before tool"));
+    const narration = prompt.slice(prompt.indexOf("# Progress narration"));
     const block = narration.slice(0, narration.indexOf("# Reply language"));
     expect(block).not.toMatch(/language/i);
     expect(prompt.indexOf("# Reply language")).toBeGreaterThan(
-      prompt.indexOf("# Narration before tool"),
+      prompt.indexOf("# Progress narration"),
     );
   });
 

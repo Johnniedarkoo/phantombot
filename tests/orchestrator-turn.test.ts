@@ -348,7 +348,7 @@ describe("runTurn — successful path", () => {
       }),
     );
 
-    expect(captured?.systemPrompt).not.toContain("Narration before tool calls");
+    expect(captured?.systemPrompt).not.toContain("# Progress narration");
   });
 
   test("toolNarration: true appends PRE_TOOL_NARRATION_INSTRUCTION", async () => {
@@ -381,7 +381,6 @@ describe("runTurn — successful path", () => {
     expect(prompt).toContain("Every completed turn MUST end with a user-facing final response.");
     expect(prompt).toContain("mandatory and separate from progress narration");
     expect(prompt).toMatch(/Chattiness may hide interim\s+progress, but the final response must always be\s+produced\./);
-    expect(prompt).toMatch(/user'?s language/i);
     expect(prompt).not.toContain("before each tool call, say ONE short sentence");
   });
 
@@ -416,11 +415,11 @@ describe("runTurn — successful path", () => {
     // yields a near-empty string that passes both `not.toMatch` assertions —
     // so renaming either heading would turn this test green while the
     // behaviour it guards was gone. (#581 review, folded in here.)
-    expect(sectionStart(prompt, "# Narration before tool")).toBeGreaterThan(-1);
+    expect(sectionStart(prompt, "# Progress narration")).toBeGreaterThan(-1);
     expect(sectionStart(prompt, "# Reply language")).toBeGreaterThan(-1);
-    const narration = prompt.slice(prompt.indexOf("# Narration before tool"));
+    const narration = prompt.slice(prompt.indexOf("# Progress narration"));
     const block = narration.slice(0, narration.indexOf("# Reply language"));
-    expect(block).toContain("# Narration before tool calls");
+    expect(block).toContain("# Progress narration and turn completion");
     expect(block).not.toMatch(/language/i);
     expect(block).not.toMatch(/Spanish|English|Dutch/);
   });
@@ -448,9 +447,10 @@ describe("runTurn — successful path", () => {
     );
 
     const prompt = captured?.systemPrompt ?? "";
-    expect(prompt).toContain("Narrate SELECTIVELY");
-    expect(prompt).toMatch(/FIRST tool call of the turn/);
-    expect(prompt).toMatch(/CHANGES STATE/);
+    expect(prompt).toContain("before the first step of a job that takes several steps");
+    expect(prompt).toContain("Do not narrate every tool call.");
+    // One rule: an older copy next to it asked for the opposite.
+    expect(prompt).not.toMatch(/FIRST tool call of the turn, always/);
   });
 
   // #580: one copy of the rule, in the freshest slot, on every entry point.

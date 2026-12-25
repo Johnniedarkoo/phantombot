@@ -269,7 +269,7 @@ describe("runAsk — pre-tool narration", () => {
     const prompt = harness.lastRequest?.systemPrompt ?? "";
     expect(prompt).toContain("# Progress narration and turn completion");
     expect(prompt).toContain("Every completed turn MUST end with a user-facing final response.");
-    expect(prompt).toMatch(/user'?s language/i);
+    expect(prompt).toContain("before a potentially long operation");
   });
 
   test("plain ask (no --stream) does NOT enable narration", async () => {
