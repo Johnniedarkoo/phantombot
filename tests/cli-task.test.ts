@@ -174,6 +174,30 @@ describe("runTaskAdd", () => {
     expect(t.expiresAt?.toISOString()).toBe("2026-06-01T00:00:00.000Z");
   });
 
+  test("a cron --schedule keeps its end: --until, --for and --count", async () => {
+    const add = (extra: object) => runTaskAdd({
+      config, store, schedule: "0 9 * * *", prompt: "x", description: "bounded",
+      out: new CaptureStream(), err: new CaptureStream(), ...extra,
+    });
+    expect(await add({ until: "2026-06-01T00:00:00Z" })).toBe(0);
+    expect(store.get(1)!.expiresAt?.toISOString()).toBe("2026-06-01T00:00:00.000Z");
+    expect(await add({ relFor: "2d" })).toBe(0);
+    const days = (store.get(2)!.expiresAt!.getTime() - Date.now()) / 86_400_000;
+    expect(Math.round(days)).toBe(2);
+    expect(await add({ count: 3 })).toBe(0);
+    expect(store.get(3)!.maxRuns).toBe(3);
+    expect(await add({ count: 0 })).toBe(2);
+    expect(await add({ relFor: "200d" })).toBe(2);
+  });
+
+  test("a one-off refuses an end instead of dropping it", async () => {
+    const err = new CaptureStream();
+    expect(await runTaskAdd({
+      config, store, relIn: "10m", count: 2, prompt: "x", description: "once", out: new CaptureStream(), err,
+    })).toBe(2);
+    expect(err.text).toContain("need a recurring task");
+  });
+
   test("--command stores a direct command task", async () => {
     const out = new CaptureStream();
     const code = await runTaskAdd({

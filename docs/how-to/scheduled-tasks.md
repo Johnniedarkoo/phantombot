@@ -18,7 +18,8 @@ phantombot task cancel "$TASK_ID"
 
 Use exactly one scheduling mode: `--in` or `--at` for one-off work, and
 `--every` for recurring work. Recurring tasks can be bounded with `--until`,
-`--count`, or `--for`. An unbounded recurring task continues until cancelled.
+`--count`, or `--for`, also when they use a cron `--schedule`; on one-off work
+those flags are refused. An unbounded recurring task continues until cancelled.
 
 For cheap deterministic polling, use `--command`. The command runs without
 waking a model and receives a minimal environment. Expose only explicitly

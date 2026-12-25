@@ -216,7 +216,23 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
       const everyParsed = parseEvery(input.every!);
       if (!everyParsed.ok) { err.write(`${everyParsed.error}\n`); return 2; }
       schedule = everyParsed.cron;
+    } else {
+      // Legacy: bare cron schedule (kept for back-compat).
+      schedule = input.schedule ?? "";
+      if (!schedule) {
+        err.write("must provide --in, --at, --every, or a cron schedule.\n");
+        return 2;
+      }
+    }
 
+    // An end belongs to every recurring task, --every and cron alike. A one-off
+    // ends by itself: refuse instead of dropping the flag silently.
+    if (isOneOff) {
+      if (input.until || input.relFor || input.count !== undefined) {
+        err.write("--until, --for and --count need a recurring task (--every or --schedule).\n");
+        return 2;
+      }
+    } else {
       // Expiry is optional. If none is set, the task runs forever and the
       // agent is asked at every fire (via the hygiene footer in tick.ts)
       // whether it's still useful. Expiries are still useful for tasks
@@ -228,7 +244,7 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
         if (!u.ok) { err.write(`--until ${u.error}\n`); return 2; }
         expiresAt = u.firesAt;
       }
-      if (input.count) {
+      if (input.count !== undefined) {
         if (input.count < 1) { err.write("--count must be >= 1\n"); return 2; }
         maxRuns = input.count;
       }
@@ -248,13 +264,6 @@ export async function runTaskAdd(input: RunTaskAddInput): Promise<number> {
           );
           return 2;
         }
-      }
-    } else {
-      // Legacy: bare cron schedule (kept for back-compat).
-      schedule = input.schedule ?? "";
-      if (!schedule) {
-        err.write("must provide --in, --at, --every, or a cron schedule.\n");
-        return 2;
       }
     }
 
