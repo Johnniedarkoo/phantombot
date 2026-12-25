@@ -1035,6 +1035,13 @@ export interface WebChannelSettings {
    * (llama.cpp: `http://127.0.0.1:8080/health`). The app's status dot checks it.
    */
   modelStatusUrl?: string;
+  /**
+   * `read_ahead = true`: after a restart of llama.cpp or an edit of the
+   * persona's memory, have the model read the chat's prompt again in the
+   * background, so the next message does not wait for it. Needs
+   * `model_status_url` and `[harnesses.pi] llamacpp_slots`.
+   */
+  readAhead?: boolean;
 }
 
 export const DEFAULT_WEB_PORT = 7790;
@@ -1901,6 +1908,9 @@ export function buildWebChannelConfig(raw: unknown): WebChannelSettings | undefi
   if (modelStatusUrl && !/^https?:\/\//.test(modelStatusUrl)) {
     throw new Error(`[channels.web] model_status_url must start with http:// or https://, got "${modelStatusUrl}"`);
   }
+  if (raw.read_ahead !== undefined && typeof raw.read_ahead !== "boolean") {
+    throw new Error("[channels.web] read_ahead must be true or false");
+  }
   return {
     host: host === "localhost" ? "127.0.0.1" : host,
     port,
@@ -1909,6 +1919,7 @@ export function buildWebChannelConfig(raw: unknown): WebChannelSettings | undefi
     ...(raw.push_notifications === true ? { pushNotifications: true } : {}),
     ...(pushSubject ? { pushSubject } : {}),
     ...(modelStatusUrl ? { modelStatusUrl } : {}),
+    ...(raw.read_ahead === true ? { readAhead: true } : {}),
   };
 }
 

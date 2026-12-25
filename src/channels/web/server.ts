@@ -50,6 +50,7 @@ import {
   readSubscriptions,
   removeSubscription,
 } from "./push.ts";
+import { chatModelId, chatSlot, personaStamp, ReadAhead } from "./readAhead.ts";
 import {
   createWebSession,
   harnessTextFor,
@@ -133,6 +134,9 @@ export interface WebServerInput {
 
 /** How long one /api/status probe may take. */
 const STATUS_TIMEOUT_MS = 3000;
+
+/** How often to see whether the chat's prompt has to be read again. */
+const READ_AHEAD_CHECK_MS = 5000;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -273,10 +277,34 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       sessions.set(login, s);
       s.subscribe((e: WebEvent) => {
         if (e.type === "done") pushReplyIfAway(login, e.text);
+        if (e.type === "turn.start") {
+          void readAhead?.turn(s!).catch((error) => log.debug("web: read ahead", { error: (error as Error).message }));
+        }
       });
     }
     return s;
   };
+
+  const readAhead = startReadAhead();
+  function startReadAhead(): ReadAhead | undefined {
+    if (!input.settings.readAhead) return undefined;
+    const url = input.settings.modelStatusUrl;
+    const model = chatModelId(input.config);
+    if (!url || !model) {
+      log.warn("web: read_ahead needs model_status_url, llamacpp_slots and one llama.cpp model", { persona: input.persona });
+      return undefined;
+    }
+    const launcher = input.launcherRoute ?? launcherInferenceRoute;
+    const logins = input.settings.allowedLogins;
+    return new ReadAhead({
+      persona: () => personaStamp(input.agentDir),
+      slot: async () => {
+        if ((await launcher().catch(() => "deferred")) !== "llamacpp") return undefined;
+        return chatSlot(async (u) => (await probe(u)).body, url, model);
+      },
+      // With several people it is only known whose chat to read once one writes.
+    }, logins.length === 1 ? sessionFor(logins[0]!.toLowerCase()) : undefined);
+  }
 
   async function staticFile(path: string): Promise<Response> {
     const name = path === "/" ? "index.html" : path.slice(1);
@@ -501,7 +529,9 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     return json({ removed });
   }
 
-  return async function handle(req: Request, remoteAddress: string | undefined): Promise<Response> {
+  return Object.assign(handle, { readAhead });
+
+  async function handle(req: Request, remoteAddress: string | undefined): Promise<Response> {
     const auth = authorizeWebRequest({
       remoteAddress,
       headers: req.headers,
@@ -630,9 +660,14 @@ export async function runWebServer(input: WebServerInput): Promise<void> {
   log.info("web: listening", { persona: input.persona, host: input.settings.host, port });
   input.out?.write(`web channel for '${input.persona}' on http://${input.settings.host}:${port}\n`);
   input.onListening?.(port);
+  const tick = () => {
+    handle.readAhead?.tick().catch((e) => log.debug("web: read ahead", { error: (e as Error).message }));
+  };
+  const ticker = handle.readAhead ? setInterval(tick, READ_AHEAD_CHECK_MS) : undefined;
   await new Promise<void>((done) => {
     if (input.signal.aborted) return done();
     input.signal.addEventListener("abort", () => done(), { once: true });
   });
+  clearInterval(ticker);
   server.stop(true);
 }

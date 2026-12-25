@@ -350,6 +350,13 @@ export interface TurnInput {
    */
   skipDailyRecall?: boolean;
   /**
+   * Only let the model read the prompt, so the next turn finds it cached. The
+   * caller aborts at the first output. Nothing is saved, and the per-turn
+   * context is left out: it differs next time, and what follows the shared
+   * part must stay short for a sliding-window model to resume close to it.
+   */
+  readAhead?: boolean;
+  /**
    * Optional override for the USER-turn durable-fact provenance tier.
    *
    * By default the user turn is stamped `principal` when `trusted`, else
@@ -665,7 +672,7 @@ async function* runTurnBody(
   // which are handed the exact date they are distilling and would otherwise
   // read the same content twice. Pure disk + JSON, no LLM, never throws.
   let dailyRecall: string | undefined;
-  if (!input.skipDailyRecall && !input.publicContext && !isNightlyConversation(input.conversation)) {
+  if (!input.skipDailyRecall && !input.readAhead && !input.publicContext && !isNightlyConversation(input.conversation)) {
     try {
       dailyRecall = (
         await buildDailyRecall(
@@ -849,7 +856,9 @@ async function* runTurnBody(
     overlays.length > 0
       ? baseSystemPrompt + "\n\n" + overlays.join("\n\n")
       : baseSystemPrompt;
-  if (turnNotices.length > 0) {
+  if (input.readAhead) {
+    turnContext = undefined;
+  } else if (turnNotices.length > 0) {
     turnContext = [...turnNotices, ...(turnContext ? [turnContext] : [])].join(
       "\n\n",
     );
@@ -1168,11 +1177,11 @@ async function* runTurnBody(
   // nobody has read it; marking it delivered here would destroy the record of a
   // background turn the principal never saw, which is precisely the gap #405
   // exists to close. It stays pending and leads the next turn's batch.
-  if (succeeded && shownDigests.length > 0) {
+  if (succeeded && !input.readAhead && shownDigests.length > 0) {
     markDelivered(shownDigests.map((d) => d.id));
   }
 
-  if (succeeded && !input.noHistory) {
+  if (succeeded && !input.noHistory && !input.readAhead) {
     await input.memory.appendTurnPair(
       {
         persona: input.persona,
@@ -1260,6 +1269,7 @@ async function* runTurnBody(
     !succeeded &&
     terminalError &&
     !input.noHistory &&
+    !input.readAhead &&
     !input.signal?.aborted &&
     terminalError.killCause !== "aborted" &&
     !terminalError.error.includes("host shutting down")
@@ -1291,7 +1301,7 @@ async function* runTurnBody(
 
   if (epochPlan) {
     try {
-      if (succeeded && !input.noHistory) {
+      if (succeeded && !input.noHistory && !input.readAhead) {
         promptCacheEpochs.complete(epochPlan, finalText);
       } else {
         promptCacheEpochs.fail(epochPlan);

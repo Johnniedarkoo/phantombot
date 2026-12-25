@@ -207,6 +207,12 @@ endpoint, its `/models`: reachable means voice input is up, and voice output
 is up when the TTS model is in the list. The app checks on connect, on coming
 back on screen and every minute.
 
+Read-ahead (built): with `read_ahead = true` in `[channels.web]`, the model
+reads the chat's prompt again in the background when llama.cpp has restarted,
+the persona's memory has changed or another conversation took the chat's
+slot. The context bar fills in as it reads. See
+`docs/concepts/prompt-cache.md`.
+
 ## 7. Proactive messages / web push (milestone 2, built)
 
 - The app's bell button asks for notification permission (iOS only prompts

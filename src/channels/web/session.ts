@@ -165,6 +165,8 @@ export interface WebSession {
   startTurn(user: WebUserMessage, harnessText: string, imagePaths?: readonly string[]): string | undefined;
   /** Promise of the turn in flight (tests). */
   idle(): Promise<void>;
+  /** Have the model read the chat's prompt; a turn that starts meanwhile takes over. */
+  readAhead(): Promise<void>;
   /** A slash command, or null when the text is not one. */
   command(text: string): Promise<string | null>;
   notice(text: string): void;
@@ -294,6 +296,62 @@ export function createWebSession(input: WebSessionInput): WebSession {
     completedTraces.set(assistant.id, { trace, expiresAt: at + COMPLETED_TRACE_TTL_MS, timer });
   }
 
+  /** A turn of this chat. Read-ahead shares it: any difference in the system prompt would waste the reading. */
+  const chatTurn = (userMessage: string, signal: AbortSignal): TurnInput => ({
+    persona: input.persona,
+    conversation,
+    systemPromptSuffix:
+      "To send an image requested by this Web chat, use your existing local file tools. " +
+      "Copy the actual JPEG, PNG, GIF or WebP to this conversation's attachment folder " +
+      `${JSON.stringify(input.inboxDir)} (create the folder if needed). ` +
+      "Use the first 16 lowercase hex characters of its SHA-256 as the filename, plus .jpg, .png, .gif or .webp. " +
+      "Then include Markdown ![description](api/file/<filename>) in your answer. " +
+      "Only copy an image the user has asked you to share in this conversation.",
+    agentDir: input.agentDir,
+    workingDir: homedir(),
+    harnesses: input.harnesses,
+    memory: input.memory,
+    idleTimeoutMs: input.config.harnessIdleTimeoutMs,
+    hardTimeoutMs: input.config.harnessHardTimeoutMs,
+    softTimeoutMs: input.config.harnessSoftTimeoutMs,
+    nudgeCap: input.config.harnessNudgeCap,
+    toolTimeoutMs: input.config.harnessToolTimeoutMs,
+    thinkingTimeoutMs: input.config.harnessThinkingTimeoutMs,
+    // Every chat channel passes this: without it the turn takes the
+    // cache-hostile layout (volatile context inside the system prompt), and
+    // hybrid models then re-process the whole prompt on every turn.
+    promptCache: input.config.promptCache,
+    noHistory: false,
+    // Trusted: the speaker is an allow-listed tailnet login, the same grant
+    // an allow-listed Telegram user gets. No screener is built.
+    trusted: true,
+    origin: "channel",
+    replyAudience: "private",
+    toolNarration: true,
+    streamReasoning: true,
+    streamModelStatus: true,
+    userMessage,
+    signal,
+  });
+
+  /** Read-ahead in progress. */
+  let reading: { controller: AbortController; done: Promise<void> } | undefined;
+
+  async function read(signal: AbortSignal, stop: () => void): Promise<void> {
+    const turns = input.runTurnImpl ?? runTurn;
+    for await (const chunk of turns({ ...chatTurn(".", signal), readAhead: true })) {
+      if (chunk.type === "model-status" && chunk.status.phase === "context") {
+        setContext({ ...chunk.status.context, turn: 0 });
+        continue;
+      }
+      // The first output means the prompt has been read. Keep draining after
+      // the abort: the turn closes its prompt-cache epoch at its end.
+      const phase = chunk.type === "model-status" ? chunk.status.phase : chunk.type;
+      if (["thinking", "writing", "tool-call", "reasoning", "text"].includes(phase)) stop();
+      if (chunk.type === "error" && !signal.aborted) log.warn("web: read ahead failed", { error: chunk.error });
+    }
+  }
+
   async function run(
     turnId: string,
     harnessText: string,
@@ -301,6 +359,11 @@ export function createWebSession(input: WebSessionInput): WebSession {
     imagePaths?: readonly string[],
   ): Promise<void> {
     const controller = activeTurn!.controller;
+    // What has been read so far stays in the slot; this turn goes on from there.
+    if (reading) {
+      reading.controller.abort("turn");
+      await reading.done;
+    }
     let final = "";
     let completed = false;
     const snap = current!;
@@ -323,42 +386,9 @@ export function createWebSession(input: WebSessionInput): WebSession {
       emit({ type: "tool.done", turnId, index: call.index, ms: call.ms });
     };
     const turnInput: TurnInput = {
-      persona: input.persona,
-      conversation,
-      userMessage: harnessText,
-      systemPromptSuffix:
-        "To send an image requested by this Web chat, use your existing local file tools. " +
-        "Copy the actual JPEG, PNG, GIF or WebP to this conversation's attachment folder " +
-        `${JSON.stringify(input.inboxDir)} (create the folder if needed). ` +
-        "Use the first 16 lowercase hex characters of its SHA-256 as the filename, plus .jpg, .png, .gif or .webp. " +
-        "Then include Markdown ![description](api/file/<filename>) in your answer. " +
-        "Only copy an image the user has asked you to share in this conversation.",
+      ...chatTurn(harnessText, controller.signal),
       ...(imagePaths?.length ? { imagePaths } : {}),
-      agentDir: input.agentDir,
-      workingDir: homedir(),
-      harnesses: input.harnesses,
-      memory: input.memory,
-      idleTimeoutMs: input.config.harnessIdleTimeoutMs,
-      hardTimeoutMs: input.config.harnessHardTimeoutMs,
-      softTimeoutMs: input.config.harnessSoftTimeoutMs,
-      nudgeCap: input.config.harnessNudgeCap,
-      toolTimeoutMs: input.config.harnessToolTimeoutMs,
-      thinkingTimeoutMs: input.config.harnessThinkingTimeoutMs,
-      // Every chat channel passes this: without it the turn takes the
-      // cache-hostile layout (volatile context inside the system prompt), and
-      // hybrid models then re-process the whole prompt on every turn.
-      promptCache: input.config.promptCache,
-      noHistory: false,
-      // Trusted: the speaker is an allow-listed tailnet login, the same grant
-      // an allow-listed Telegram user gets. No screener is built.
-      trusted: true,
-      origin: "channel",
-      replyAudience: "private",
-      toolNarration: true,
-      streamReasoning: true,
-      streamModelStatus: true,
       steering,
-      signal: controller.signal,
     };
     if (!input.runTurnImpl) {
       turnInput.retrieve = makeRetriever(input.config, input.persona, input.agentDir, conversation);
@@ -594,6 +624,15 @@ export function createWebSession(input: WebSessionInput): WebSession {
     },
     idle() {
       return running;
+    },
+    async readAhead() {
+      if (activeTurn || reading) return;
+      const controller = new AbortController();
+      const done = read(controller.signal, () => controller.abort("read"))
+        .catch((e) => log.warn("web: read ahead failed", { error: (e as Error).message }))
+        .finally(() => { reading = undefined; });
+      reading = { controller, done };
+      await done;
     },
     async command(text) {
       const result = await handleSlashCommand(text, {

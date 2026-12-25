@@ -74,6 +74,29 @@ which may be the chat's. With `kv-unified = true` the slots share one
 context pool, and `no-cache-idle-slots = true` stops llama-server clearing
 an idle slot when another one gets a task.
 
+## Reading ahead (web channel, llama.cpp)
+
+Three things still empty or outdate the chat's slot: a restart of
+llama-server, an edit of the files in the system prompt (`MEMORY.md` after the
+nightly work) and another conversation in slot 0 (`phantombot ask`). The next
+message then waits while the whole prompt is read. With
+
+```toml
+[channels.web]
+model_status_url = "http://127.0.0.1:8080/health"
+read_ahead = true
+```
+
+phantombot looks at the slot every five seconds and, when one of these has
+happened, runs a turn of the chat that is aborted at the model's first output.
+Such a turn has the same system prompt, tools and history as the next message,
+no per-turn context, and leaves nothing in history. A message sent meanwhile
+aborts it and goes on from what has been read. It needs `llamacpp_slots`, a
+llama.cpp router on the host of `model_status_url` and the same model for chat
+and coding. It never loads a model that is not loaded already, and with more
+than one allowed login it starts after the first message, for the login that
+wrote last.
+
 ## Security boundaries
 
 The cache key follows semantic context, not a long-lived transport conversation
