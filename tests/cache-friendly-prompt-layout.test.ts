@@ -269,6 +269,7 @@ describe("cache-friendly prompt layout", () => {
       expect(DEFAULT_PROMPT_CACHE.enabled).toBe(false);
       await collect(
         runTurn({
+          screen: async () => ({ action: "pass" as const, score: 0, reason: "test: judge passed" }),
           persona: "phantom",
           conversation: "cli:default",
           userMessage: "current off",
@@ -286,6 +287,7 @@ describe("cache-friendly prompt layout", () => {
 
       await collect(
         runTurn({
+          screen: async () => ({ action: "pass" as const, score: 0, reason: "test: judge passed" }),
           persona: "phantom",
           conversation: "cli:default",
           userMessage: "current on",
@@ -381,6 +383,7 @@ describe("cache-friendly prompt layout", () => {
         }
         await collect(
           runTurn({
+            screen: async () => ({ action: "pass" as const, score: 0, reason: "test: judge passed" }),
             persona: "phantom",
             conversation: "cli:prepare-error",
             userMessage: "seed",
@@ -395,6 +398,7 @@ describe("cache-friendly prompt layout", () => {
         );
         await collect(
           runTurn({
+            screen: async () => ({ action: "pass" as const, score: 0, reason: "test: judge passed" }),
             persona: "phantom",
             conversation: "cli:prepare-error",
             userMessage: "seed",
@@ -412,6 +416,7 @@ describe("cache-friendly prompt layout", () => {
         state!.epochTurns = [{}];
         await collect(
           runTurn({
+            screen: async () => ({ action: "pass" as const, score: 0, reason: "test: judge passed" }),
             persona: "phantom",
             conversation: "cli:prepare-error",
             userMessage: "current user secret",
@@ -428,6 +433,7 @@ describe("cache-friendly prompt layout", () => {
         );
         await collect(
           runTurn({
+            screen: async () => ({ action: "pass" as const, score: 0, reason: "test: judge passed" }),
             persona: "phantom",
             conversation: "cli:prepare-error",
             userMessage: "current user secret",
@@ -551,6 +557,7 @@ describe("cache-friendly prompt layout", () => {
         await writeFile(join(agentDir, "BOOT.md"), "# PhantomBot", "utf8");
         await collect(
           runTurn({
+            screen: async () => ({ action: "pass" as const, score: 0, reason: "test: judge passed" }),
             persona: "phantom",
             conversation: "cli:complete-error",
             userMessage: "current user secret",
@@ -602,6 +609,7 @@ describe("cache-friendly prompt layout", () => {
         await writeFile(join(agentDir, "BOOT.md"), "# PhantomBot", "utf8");
         await collect(
           runTurn({
+            screen: async () => ({ action: "pass" as const, score: 0, reason: "test: judge passed" }),
             persona: "phantom",
             conversation: "cli:fail-error",
             userMessage: "failed user secret",
@@ -1145,7 +1153,10 @@ describe("cache-friendly prompt layout", () => {
     }
   });
 
-  test("fail-open screening changes the cache security state", async () => {
+  // A screen that THROWS used to fail open: the turn ran, fingerprinted as
+  // unscreened. It now holds (issue #663) — the harness never sees the text,
+  // and the hold discards the epoch like any other.
+  test("a throwing screen HOLDS the turn and resets the cache epoch", async () => {
     const agentDir = await mkdtemp(join(tmpdir(), "phantombot-cache-screen-"));
     const memory = await openMemoryStore(":memory:");
     const harness = new CapturingHarness();
@@ -1176,10 +1187,30 @@ describe("cache-friendly prompt layout", () => {
       await collect(runTurn({ ...input, userMessage: "first", screen: pass }));
       expect(harness.captured?.epochTurns).toBeUndefined();
 
-      await collect(runTurn({ ...input, userMessage: "judge down", screen: fail }));
-      expect(harness.captured?.epochTurns).toBeUndefined();
+      expect(harness.invocations).toBe(1);
+
+      const held: HarnessChunk[] = [];
+      for await (const chunk of runTurn({
+        ...input,
+        userMessage: "judge down",
+        screen: fail,
+      })) {
+        held.push(chunk);
+      }
+      // Held: the harness was NOT invoked with the unscreened text.
+      expect(harness.invocations).toBe(1);
+      expect(held.at(-1)).toMatchObject({
+        type: "done",
+        meta: { screenedHold: true },
+      });
+      // Nobody was notified by a screener that threw, so the message must
+      // not claim the owner was pinged.
+      const finalText = (held.at(-1) as { finalText?: string }).finalText ?? "";
+      expect(finalText).toContain("couldn't run my safety check");
+      expect(finalText).not.toContain("pinged");
 
       await collect(runTurn({ ...input, userMessage: "recovered", screen: pass }));
+      expect(harness.invocations).toBe(2);
       expect(harness.captured?.epochTurns).toBeUndefined();
 
       await collect(runTurn({ ...input, userMessage: "warm again", screen: pass }));
