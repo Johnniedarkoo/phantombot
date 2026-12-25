@@ -45,10 +45,40 @@ rows with ranking, decay, and supersession. The heartbeat promotes tagged
 captures into them. They are not Markdown files and should not be hand-edited.
 Norms and prior rulings also brief the threat judge.
 
+Every active entry is published to the search index as a virtual note at
+`drawers/<kind>/<id>.md`, reconciled in one pass by the heartbeat, by every
+`memory search` and by every CLI drawer write; `memory get` resolves those
+paths back to the row. A search returns its normal results first and then at
+most two drawer entries: in one shared ranking the short entries crowd out the
+longer notes. Commitments leave the index when they are closed —
+`discharged` (met) or `expired` (missed) — and the nightly's distil stage
+closes the ones that are settled. Upstream also puts a 12 KB block of ranked
+entries in every prompt; this fork leaves it out to keep context small and the
+prompt cache reusable.
+
+Commitments are kept to obligations a person or an interactive turn took on
+(#761). `memory capture` records the turn's conversation
+(`PHANTOMBOT_CONVERSATION`, else `cli:default`), and the heartbeat does not
+promote a `commitment` tag from a scheduler row (`source = task`, the `task N:
+… — fires …` line `task add` journals) or from a scheduled turn (`tick:`
+conversation). Those rows stay in the journal and the index, and their other
+tags still promote. Each heartbeat also expires active commitments in the exact
+scheduler format that were filed before the rule; nothing else is touched and
+nothing is deleted.
+
+Each nightly maintenance run also applies commitment hygiene (#763). It
+normalises active commitments (leading `[commitment] ` tag and trailing
+` · HH:MMZ` stamp stripped, whitespace collapsed, lowercased) and expires
+exactly three kinds: empty or blank rows (fewer than 3 letters or digits), the
+scheduler format above, and exact duplicates, keeping the newest. It only
+expires, never deletes, never touches other drawers, and has no age, fuzzy or
+LLM rule. A second run expires nothing.
+
 ## Nightly distillation
 
 After day rollover, the cognitive sweep processes closed journal days into the
-drawers, a lean `MEMORY.md`, and linked Open Knowledge Format notes under `kb/`.
+drawers, a lean `MEMORY.md`, and linked Open Knowledge Format notes under `kb/`,
+and closes settled commitments (paged, at most four pages of 50 a night).
 It is checkpointed and idempotent: a healthy completed day is not repeatedly
 reprocessed, while a changed or incomplete day is retried.
 

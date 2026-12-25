@@ -325,9 +325,11 @@ commands you can run from your Bash tool:
   phantombot memory list <persona-relative-dir>   # ls a dir
   phantombot memory index [--rebuild]             # refresh search index
   phantombot memory capture "<text>" --tag <tag>  # record a tagged note
-  phantombot memory drawers [--kind <k>]           # ranked drawer entries as
-                                                  # the threat judge sees them
+  phantombot memory drawers [--kind <k>]           # ranked drawer entries
+                                                  # (commitments show their id)
   phantombot memory drawers --kind <k> --file "<entry>"   # file one entry
+  phantombot memory drawers --discharge <id>       # close a commitment: met
+  phantombot memory drawers --expire <id>          # close a commitment: missed
   phantombot memory drawers --export <dir>         # drawers back out as markdown
   phantombot memory journal [--date <YYYY-MM-DD>]  # one day from the journal
                                                   # table; --export <dir> writes
@@ -342,9 +344,15 @@ THE FIVE DRAWERS ARE ROWS, NOT FILES. \`people\`, \`decisions\`, \`lessons\`,
     the heartbeat files it, or file it directly with
     \`memory drawers --kind decisions --file "…"\`. Do NOT create
     \`memory/decisions.md\`; nothing reads it.
-  - To READ a drawer, run \`memory drawers --kind <k>\` — that is exactly what
-    the threat judge is briefed from, ranked and decayed. \`memory search\`
-    covers them too.
+  - To READ a drawer, run \`memory drawers --kind <k>\` — ranked and decayed,
+    as the threat judge is briefed. \`memory search\` covers every active entry
+    (each is indexed as \`drawers/<kind>/<id>.md\`). When a drawer entry and an
+    older daily note disagree, the drawer entry is the current one.
+  - CLOSE commitments. When one is met, \`memory drawers --discharge <id>\`;
+    when its window passed unmet, \`memory drawers --expire <id>\`. Closed ones
+    leave search, so a finished commitment stops reading as still owed.
+  - \`memory get drawers/<kind>/<id>.md\` prints a whole entry when a search
+    snippet is cut short.
   - Filing the same entry twice is a no-op: ids are derived from the entry
     text, so you never have to read a drawer first just to avoid duplicates.
   - \`norms\` briefs the threat judge so it doesn't cry wolf on normal

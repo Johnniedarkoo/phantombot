@@ -42,6 +42,7 @@ import { resolveEmbedders } from "../lib/embedder.ts";
 import { embeddingSpaceForConfig } from "../lib/embeddingSpace.ts";
 import { log } from "../lib/logger.ts";
 import {
+  DRAWER_HIT_LIMIT,
   allowedAudiencesForRoom,
   MemoryIndex,
   roomAudience,
@@ -135,6 +136,7 @@ export async function retrieveContext(
           conversation: opts.conversation,
           decay,
           embeddingSpace,
+          drawers: "exclude",
         })
       : ge?.enabled
         ? ix.searchExpanded(query, {
@@ -144,13 +146,24 @@ export async function retrieveContext(
             hops: ge.hops,
             maxAdd: ge.maxAdd,
             decay,
+            drawers: "exclude",
           })
         : ix.search(query, {
             scope: "all",
             limit: opts.settings.limit,
             conversation: opts.conversation,
             decay,
+            drawers: "exclude",
           });
+
+    // Stored drawer entries (decisions, lessons, …) get their own places after
+    // the notes, so they never push a note out — see DrawerRows.
+    const drawerHits = ix.hybridSearch(query, queryVec, {
+      scope: "memory",
+      limit: DRAWER_HIT_LIMIT,
+      embeddingSpace,
+      drawers: "only",
+    });
 
     // Tier 2 — cross-conversation (persona-scoped) retrieval. DEFAULT ON:
     // an absent crossConversation block means enabled (the flag is an
@@ -241,7 +254,10 @@ export async function retrieveContext(
       });
     }
 
-    return formatRetrieved([...hits, ...crossHits], opts.settings);
+    return formatRetrieved(
+      [...hits, ...drawerHits, ...crossHits],
+      opts.settings,
+    );
   } catch (e) {
     // Hot path: a retrieval failure must never break the turn.
     log.warn("retrieval: failed; continuing without retrieved context", {

@@ -19,7 +19,8 @@
  *   finish. A date recorded `ok` with both stages done has already been
  *   promoted into the drawers, MEMORY.md and kb/ — injecting the raw file on
  *   top of that is duplication, and the version in the drawers is the better
- *   one (deduplicated, weighted, linked). A date that is missing from the
+ *   one (deduplicated, weighted, linked). That holds because every
+ *   active drawer entry is in the search index (memory/drawerIndex.ts, #758). A date that is missing from the
  *   ledger, `partial`, `error`, or short a stage has NOT been promoted, and
  *   dropping it would silently lose a day.
  *
