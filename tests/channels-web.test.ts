@@ -804,6 +804,22 @@ describe("GET /api/status", () => {
     ]);
   });
 
+  test("the model's check names the model the chat uses", async () => {
+    const named = async (model: string, route: "llamacpp" | "basalt" = "llamacpp") => {
+      const h = createWebHandler({
+        config: voiceConfig(), persona: "tester", agentDir: join(workdir, "personas", "tester"), memory,
+        harnesses: [{ id: "native", modelInfo: () => ({ model }) } as unknown as Parameters<typeof createWebHandler>[0]["harnesses"][number]],
+        settings: { ...settings, modelStatusUrl: "http://model.test/health" }, runTurnImpl: scripted([]).run,
+        statusFetch: (async () => Response.json({ data: [] })) as unknown as typeof fetch, launcherRoute: async () => route,
+      });
+      return ((await (await h(req("/api/status"), LOOP)).json()) as { checks: { model?: string }[] }).checks[0]!.model;
+    };
+    expect(await named("llamacpp/gemma4-31b-qat:xhigh")).toBe("gemma4-31b-qat");
+    expect(await named("glimmer-1.5")).toBe("glimmer-1.5");
+    expect(await named("(pi default)")).toBeUndefined();
+    expect(await named("glimmer-1.5", "basalt")).toBeUndefined(); // Basalt serves its own
+  });
+
   test("Launcher's Basalt ownership stands in for the llama.cpp model URL", async () => {
     const voice = { "http://voice.test/v1/models": () => Response.json({ data: [{ id: "stt" }, { id: "tts" }] }) };
     for (const [route, ok] of [["basalt", true], ["deferred", false]] as const) {

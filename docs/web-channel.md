@@ -216,7 +216,8 @@ Tapping it lists each check. `GET /api/status` probes `model_status_url` from
 `[channels.web]` (a URL that answers 2xx while the model server is up, such as
 llama.cpp's `/health`) and, for a local keyless OpenAI-compatible voice
 endpoint, its `/models`: reachable means voice input is up, and voice output
-is up when the TTS model is in the list. The app checks on connect, on coming
+is up when the TTS model is in the list. The model's check carries the id of the
+model the chat uses, for the app's messages. The app checks on connect, on coming
 back on screen and every minute.
 
 Read-ahead (built): with `read_ahead = true` in `[channels.web]`, the model

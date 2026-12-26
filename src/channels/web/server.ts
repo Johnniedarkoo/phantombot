@@ -176,9 +176,9 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
    * configured (llama.cpp) URL is down by design, so Basalt's readiness
    * stands in for it, and a transition reports not ok.
    */
-  async function modelProbe(url: string): Promise<{ ok: boolean }> {
+  async function modelProbe(url: string): Promise<{ ok: boolean; basalt?: true }> {
     const route = await (input.launcherRoute ?? launcherInferenceRoute)().catch(() => "deferred" as const);
-    if (route === "basalt") return { ok: true };
+    if (route === "basalt") return { ok: true, basalt: true };
     if (route === "deferred") return { ok: false };
     return probe(url);
   }
@@ -187,10 +187,11 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
    * Are the servers behind a reply up? The model's health URL when one is
    * configured, and a local (keyless) OpenAI-compatible voice endpoint's
    * `/models`: reachable means voice input works; voice output needs its
-   * model in that list when the endpoint returns one.
+   * model in that list when the endpoint returns one. The model's check says
+   * which one the chat uses; Basalt serves its own, so there it does not.
    */
-  async function backendStatus(): Promise<{ checks: { name: string; ok: boolean }[] }> {
-    const checks: { name: string; ok: boolean }[] = [];
+  async function backendStatus(): Promise<{ checks: { name: string; ok: boolean; model?: string }[] }> {
+    const checks: { name: string; ok: boolean; model?: string }[] = [];
     const modelUrl = input.settings.modelStatusUrl;
     const oc = input.config.voice.provider === "openai-compatible" && input.config.voice.openaiCompatible?.keyEnv === ""
       ? input.config.voice.openaiCompatible
@@ -201,7 +202,10 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
       doSttSupport(input.config),
       doTtsSupport(input.config),
     ]);
-    if (model) checks.push({ name: "model", ok: model.ok });
+    if (model) {
+      const id = model.basalt ? undefined : input.harnesses[0]?.modelInfo?.().model.replace(/^.*\/|:[a-z]+$/g, "");
+      checks.push({ name: "model", ok: model.ok, ...(id && !id.startsWith("(") ? { model: id } : {}) });
+    }
     if (voice && stt.ok) checks.push({ name: "voice input", ok: voice.ok });
     if (voice && tts.ok) {
       const data = (voice.body as { data?: unknown } | undefined)?.data;
