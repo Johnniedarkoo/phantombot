@@ -303,12 +303,15 @@ export interface TurnInput {
    * Optional per-turn durable-fact pull. When provided, runTurn calls it at
    * prompt-assembly time (alongside `retrieve`) and injects whatever it
    * returns into the "# Durable facts" prompt slot. This is the READ half of
-   * the durable-facts feature and is contractually PURE SQL — it must NEVER
+   * the durable-facts feature: it may embed the message, but must NEVER
    * invoke an LLM (see orchestrator/durableFacts.ts#pullDurableFacts). Built
    * by `makeDurableFactPuller`; omitted by system turns (tick, nightly).
    * Contracted not to throw; runTurn guards defensively regardless.
    */
-  pullFacts?: (signal?: AbortSignal) => Promise<string | undefined>;
+  pullFacts?: (
+    query: string,
+    signal?: AbortSignal,
+  ) => Promise<string | undefined>;
   /**
    * Optional out-of-band durable-fact EXTRACTION hook — the WRITE half. Fired
    * (NOT awaited) after a successful turn is persisted, so its temp-0 pass on
@@ -723,15 +726,14 @@ async function* runTurnBody(
     }
   }
 
-  // Durable facts: a plain SQL pull of the top standing facts for this
-  // persona/conversation, injected into the "# Durable facts" slot. NO LLM on
-  // this path (that's the whole point — it runs on every turn). Belt-and-
+  // Durable facts: the standing facts that fit this message, injected into the
+  // "# Durable facts" slot. NO LLM on this path (it runs on every turn). Belt-and-
   // suspenders try/catch: pullFacts already swallows its own failures, but a
   // turn must never die on the fact read.
   let durableFacts: string | undefined;
   if (input.pullFacts && !input.publicContext) {
     try {
-      durableFacts = await input.pullFacts(input.signal);
+      durableFacts = await input.pullFacts(input.userMessage, input.signal);
     } catch {
       durableFacts = undefined;
     }

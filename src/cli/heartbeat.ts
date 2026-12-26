@@ -36,6 +36,7 @@ import {
   type RotateLogDirResult,
 } from "../lib/logRotate.ts";
 import { openMemoryStore } from "../memory/store.ts";
+import { syncFactEmbeddings } from "../orchestrator/factRelevance.ts";
 import { flushDueConversationTurns } from "../orchestrator/turnIndexer.ts";
 import { healMaintenanceUnits } from "../lib/maintenanceHeal.ts";
 import {
@@ -323,6 +324,13 @@ async function defaultEmbedNotes(
 ): Promise<EmbedNotesResult | null> {
   const embedder = defaultEmbedder(config);
   if (!embedder) return null;
+  // Facts learned by a short-lived process, or after a change of embedder.
+  const memory = await openMemoryStore(config.memoryDbPath);
+  try {
+    await syncFactEmbeddings({ config, persona, memory });
+  } finally {
+    await memory.close();
+  }
   const ix = await MemoryIndex.open(indexPath(persona));
   try {
     const e = await runEmbedJob({

@@ -20,10 +20,11 @@
  *      (memory/store.ts). De-duped per (persona, conversation) by normalized
  *      text; confidence is best-seen, last_seen_at is recency.
  *
- *   3. READ (pullDurableFacts / makeDurableFactPuller): a plain SQL SELECT of
- *      the top facts by confidence + recency, injected into the system prompt
- *      at assembly time. NO MODEL CALL on the read path — that invariant is the
- *      whole point (cheap, deterministic, runs on every single turn).
+ *   3. READ (pullDurableFacts / makeDurableFactPuller): the trusted facts
+ *      nearest to the message (factRelevance.ts), or without an embedder a plain
+ *      SQL SELECT of the top facts by confidence + recency, injected into the
+ *      system prompt at assembly time. NO LLM CALL on the read path — that
+ *      invariant is the whole point (cheap, runs on every single turn).
  *
  * On temperature: phantombot's Harness contract exposes no temperature knob
  * (see harnesses/types.ts — HarnessRequest has none), so "temp 0" here is
@@ -54,6 +55,12 @@ import type {
   MemoryStore,
   Turn,
 } from "../memory/store.ts";
+import {
+  type FactChooser,
+  isTrustedFact,
+  makeFactChooser,
+  syncFactEmbeddings,
+} from "./factRelevance.ts";
 import { DEFAULT_HISTORY_LIMIT } from "./turn.ts";
 
 /** A single extracted fact + the extractor's confidence in its durability. */
@@ -680,7 +687,9 @@ export function makeFactExtractor(
       settings,
       complete,
       windowSize,
-    }).then(() => undefined);
+    })
+      .then(() => syncFactEmbeddings({ config, persona, memory }))
+      .then(() => undefined);
 }
 
 // ── READ PATH — pure SQL, NO LLM ─────────────────────────────────────────
@@ -697,6 +706,8 @@ export interface PullDurableFactsInput {
   conversation: string;
   memory: MemoryStore;
   settings: DurableFactsSettings;
+  /** Picks the facts by the current message; without it, by rank alone. */
+  choose?: FactChooser;
 }
 
 /** A candidate fact with its decay-adjusted ranking score and age in days. */
@@ -768,6 +779,20 @@ export async function pullDurableFacts(
   if (!settings.enabled) return undefined;
   if (settings.maxInjected <= 0) return undefined;
   try {
+    if (input.choose) {
+      const trusted = (
+        await input.memory.topDurableFacts(input.persona, {
+          limit: Number.MAX_SAFE_INTEGER,
+          minConfidence: settings.minConfidence,
+        })
+      ).filter(isTrustedFact);
+      const chosen = await input.choose(trusted, settings.maxInjected);
+      if (chosen && chosen.length > 0) {
+        recallBump(input.memory, chosen);
+        return formatDurableFacts(chosen);
+      }
+    }
+
     // Over-fetch: rank a wider pool than we inject so a recent, high-trust fact
     // isn't missed just because its raw confidence sits below a chattier one.
     const candidateLimit = Math.min(
@@ -819,14 +844,10 @@ export async function pullDurableFacts(
     // still decay and hit the retirement floor on schedule — the ONLY way an
     // `unverified` fact escapes that decay is genuine promotion to a trusted tier
     // when the principal re-asserts it, not by being repeatedly surfaced.
-    const touchIds = top
-      .filter((s) => s.fact.source === "principal" || s.fact.source === "self")
-      .map((s) => s.fact.id);
-    if (touchIds.length > 0) {
-      void input.memory.touchDurableFacts(touchIds).catch(() => {
-        // Recall bump is best-effort; a failure must not break the read path.
-      });
-    }
+    recallBump(
+      input.memory,
+      top.map((s) => s.fact),
+    );
 
     return formatDurableFacts(top.map((s) => s.fact));
   } catch (e) {
@@ -838,6 +859,14 @@ export async function pullDurableFacts(
     });
     return undefined;
   }
+}
+
+function recallBump(memory: MemoryStore, shown: DurableFact[]): void {
+  const ids = shown.filter(isTrustedFact).map((f) => f.id);
+  if (ids.length === 0) return;
+  void memory.touchDurableFacts(ids).catch(() => {
+    // Recall bump is best-effort; a failure must not break the read path.
+  });
 }
 
 /**
@@ -882,19 +911,27 @@ function formatFactLine(f: DurableFact): string {
 
 /**
  * Build the per-turn durable-fact puller, or undefined when disabled. Callers
- * pass the result to `runTurn({ pullFacts })`. The returned fn does a plain SQL
- * read plus in-memory ranking and never touches a harness/embedder, which is
- * what guarantees the read path stays LLM-free. Facts are now PERSONA-wide, so
- * the puller no longer takes a conversation for scoping — `conversation` is
- * kept only as log context.
+ * pass the result to `runTurn({ pullFacts })`. The returned fn never touches a
+ * harness; it embeds the message when an embedder is configured and the room is
+ * private, and otherwise ranks in memory. Facts are PERSONA-wide:
+ * `conversation` decides only who is in the room, and serves the log.
  */
 export function makeDurableFactPuller(
   config: Config,
   persona: string,
   conversation: string,
   memory: MemoryStore,
-): (() => Promise<string | undefined>) | undefined {
+):
+  | ((query: string, signal?: AbortSignal) => Promise<string | undefined>)
+  | undefined {
   const settings = config.durableFacts;
   if (!settings?.enabled) return undefined;
-  return () => pullDurableFacts({ persona, conversation, memory, settings });
+  return (query, signal) =>
+    pullDurableFacts({
+      persona,
+      conversation,
+      memory,
+      settings,
+      choose: makeFactChooser({ config, persona, conversation, query, signal }),
+    });
 }

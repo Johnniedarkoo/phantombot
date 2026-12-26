@@ -535,6 +535,13 @@ CREATE TABLE IF NOT EXISTS turn_embeddings (
 );
 CREATE INDEX IF NOT EXISTS idx_turn_embeddings_sha ON turn_embeddings(text_sha);
 
+CREATE TABLE IF NOT EXISTS fact_embeddings (
+  text_sha     TEXT PRIMARY KEY,
+  vec          BLOB NOT NULL,
+  space_fingerprint TEXT NOT NULL,
+  embedded_at  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS turn_index_state (
   persona            TEXT NOT NULL,
   conversation       TEXT NOT NULL,
@@ -1358,7 +1365,9 @@ export class MemoryIndex {
 
   /** Remove only derived vectors; FTS, turn docs, and index cursors survive. */
   clearEmbeddings(): void {
-    this.db.exec("DELETE FROM note_embeddings; DELETE FROM turn_embeddings;");
+    this.db.exec(
+      "DELETE FROM note_embeddings; DELETE FROM turn_embeddings; DELETE FROM fact_embeddings;",
+    );
   }
 
   /** Delete only rows that cannot belong to the completed current rebuild. */
@@ -1373,6 +1382,55 @@ export class MemoryIndex {
         "DELETE FROM turn_embeddings WHERE space_fingerprint IS NULL OR space_fingerprint <> ?",
       )
       .run(space.fingerprint);
+    this.db
+      .prepare("DELETE FROM fact_embeddings WHERE space_fingerprint <> ?")
+      .run(space.fingerprint);
+  }
+
+  /** Vectors of durable facts by text hash (orchestrator/factRelevance.ts). */
+  factEmbeddings(space: EmbeddingSpace): Map<string, Float32Array> {
+    const rows = this.db
+      .prepare(
+        "SELECT text_sha, vec FROM fact_embeddings WHERE space_fingerprint = ?",
+      )
+      .all(space.fingerprint) as Array<{
+      text_sha: string;
+      vec: Buffer | Uint8Array;
+    }>;
+    return new Map(rows.map((r) => [r.text_sha, blobToFloat32(r.vec)]));
+  }
+
+  factEmbeddingShas(space: EmbeddingSpace): Set<string> {
+    const rows = this.db
+      .prepare(
+        "SELECT text_sha FROM fact_embeddings WHERE space_fingerprint = ?",
+      )
+      .all(space.fingerprint) as Array<{ text_sha: string }>;
+    return new Set(rows.map((r) => r.text_sha));
+  }
+
+  upsertFactEmbedding(
+    textSha: string,
+    vec: Float32Array,
+    space: EmbeddingSpace,
+  ): void {
+    this.db
+      .prepare(
+        "INSERT OR REPLACE INTO fact_embeddings " +
+          "(text_sha, vec, space_fingerprint, embedded_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        textSha,
+        Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
+        space.fingerprint,
+        new Date().toISOString(),
+      );
+  }
+
+  deleteFactEmbedding(textSha: string): void {
+    this.db
+      .prepare("DELETE FROM fact_embeddings WHERE text_sha = ?")
+      .run(textSha);
   }
 
   /** Remove tail chunks after the current chunk list has been computed. */
