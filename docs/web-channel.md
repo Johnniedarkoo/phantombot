@@ -67,6 +67,12 @@ allowed_logins = ["you@github"]    # Tailscale-User-Login values = trusted princ
 - `POST /api/search {query, before?}` messages with every word of the query, newest first, 30 at a time.
   It covers the login's own web chat, and the private Telegram chat when one login and one Telegram user
   are allowed. `GET /api/history?chat=web|telegram&around|before|after=<id>` reads the chat around a result.
+- `POST /api/memory {query?, group?, offset?}` what the persona has stored about its owner: facts from
+  chats and notes from the drawers, newest first, 50 at a time. `/api/memory/similar {ref}` gives those
+  that say nearly the same, `/api/memory/shown {turn}` those a reply had in its prompt, and
+  `/api/memory/change {ref, action, text?}` does `forget`, `restore`, `correct` or `confirm`. A forgotten
+  fact is not learned again from messages that were already there. The chat, journal and backups keep
+  theirs. Only when exactly one login is allowed.
 - `POST /api/message` (multipart: `text`, optional `image` files) → `{turnId}`
   (202), a slash-command reply (200), or 409 while a turn is in flight.
 - `POST /api/voice` (multipart: `audio`) → transcript → turn.

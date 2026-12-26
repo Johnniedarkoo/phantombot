@@ -30,7 +30,8 @@ get this version, clone that branch and [build it](#build-and-embed):
 - **Google sign-in:** Gmail and Calendar over MCP, with the keys in the vault.
 - **Local models:** keyless llama.cpp, automatic context size, a Basalt route,
   and separate slots for chat, background work and the threat judge.
-- **Memory:** the facts in each prompt are the ones that fit the message.
+- **Memory:** the facts in each prompt are the ones that fit the message, and
+  the app shows what is stored, to correct or forget.
 - **Speed:** a prompt cache that survives restarts, and reading the chat ahead.
 - **Reliability:** recovery from empty answers, longer limits for productive
   turns, and more Pi diagnostics.

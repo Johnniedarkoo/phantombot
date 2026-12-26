@@ -27,6 +27,7 @@ import { makeRetriever } from "../../orchestrator/retrieval.ts";
 import { runTurn, type TurnInput } from "../../orchestrator/turn.ts";
 import { makeTurnIndexer } from "../../orchestrator/turnIndexer.ts";
 import { handleSlashCommand, type ActiveTurnHandle } from "../commands.ts";
+import { notesIn, type OwnerMemory } from "./memory.ts";
 import { abortReasonString, persistInterruptedTurn } from "../core/interrupted.ts";
 import {
   steeringTranscriptText,
@@ -62,7 +63,8 @@ export type WebEvent =
   | { type: "tool"; turnId: string; index: number; title: string }
   | { type: "tool.done"; turnId: string; index: number; ms: number }
   | { type: "status"; turnId: string; note: string }
-  | { type: "done"; turnId: string; text: string; at: number }
+  /** `facts`: how many stored facts and notes the prompt had, under the saved reply's `id`. */
+  | { type: "done"; turnId: string; text: string; at: number; id?: number; facts?: number }
   | { type: "error"; turnId: string; message: string }
   /**
    * An instruction added while the turn runs. `carried`: the turn ended before
@@ -107,6 +109,9 @@ export interface WebHistoryMessage {
   text: string;
   at: number;
   trace?: WebCompletedTrace;
+  /** How many stored facts and notes the prompt had, and the row id to ask for them. */
+  id?: number;
+  facts?: number;
 }
 
 const tokenCount = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
@@ -144,6 +149,8 @@ export interface WebSessionInput {
   memory: MemoryStore;
   /** Absolute path of this conversation's upload inbox. */
   inboxDir: string;
+  /** Set when this login may see the persona's memory: records what each reply had. */
+  ownerMemory?: OwnerMemory;
   /** Test seam: replaces the orchestrator. */
   runTurnImpl?: (input: TurnInput) => AsyncIterable<HarnessChunk>;
   /** Test seam / lifecycle: forwarded to the slash dispatcher. */
@@ -260,10 +267,10 @@ export function createWebSession(input: WebSessionInput): WebSession {
     completedTraces.delete(rowId);
   }
 
-  async function rememberTrace(snap: WebTurnSnapshot, userText: string, reply: string, at: number) {
-    if (!snap.thinking && !snap.tools.length) return;
+  /** Row id of the reply just saved, if it is certain which one that is. */
+  async function savedReply(snap: WebTurnSnapshot, userText: string, reply: string, at: number): Promise<number | undefined> {
     // The orchestrator commits a user/assistant pair before completion. Bind
-    // the trace to the saved reply's ID, so repeated replies never share it.
+    // to the saved reply's ID, so repeated replies never share anything.
     const [user, assistant] = await input.memory.recentTurnsForConversationDisplay(
       input.persona, conversation, 2,
     );
@@ -271,7 +278,11 @@ export function createWebSession(input: WebSessionInput): WebSession {
         assistant?.role !== "assistant" || assistant.text !== reply) return;
     const savedAt = assistant.createdAt.getTime();
     if (user.createdAt.getTime() > savedAt || savedAt < snap.at || savedAt > at) return;
+    return assistant.id;
+  }
 
+  function rememberTrace(snap: WebTurnSnapshot, replyId: number, at: number) {
+    if (!snap.thinking && !snap.tools.length) return;
     // Copy trimmed strings so a retained substring cannot hold the full
     // in-flight trace's backing allocation.
     const thinking = snap.thinking.length > COMPLETED_THINKING_LIMIT
@@ -288,13 +299,13 @@ export function createWebSession(input: WebSessionInput): WebSession {
       truncated: thinking.length < snap.thinking.length || tools.length < snap.tools.length ||
         snap.tools.some(({ title }) => title.length > COMPLETED_TOOL_TITLE_LIMIT),
     };
-    forgetTrace(assistant.id);
+    forgetTrace(replyId);
     if (completedTraces.size === COMPLETED_TRACE_LIMIT) {
       forgetTrace(completedTraces.keys().next().value!);
     }
-    const timer = setTimeout(() => forgetTrace(assistant.id), COMPLETED_TRACE_TTL_MS);
+    const timer = setTimeout(() => forgetTrace(replyId), COMPLETED_TRACE_TTL_MS);
     timer.unref();
-    completedTraces.set(assistant.id, { trace, expiresAt: at + COMPLETED_TRACE_TTL_MS, timer });
+    completedTraces.set(replyId, { trace, expiresAt: at + COMPLETED_TRACE_TTL_MS, timer });
   }
 
   /** A turn of this chat. Read-ahead shares it: any difference in the system prompt would waste the reading. */
@@ -391,10 +402,23 @@ export function createWebSession(input: WebSessionInput): WebSession {
       ...(imagePaths?.length ? { imagePaths } : {}),
       steering,
     };
+    /** Stored facts and notes in this prompt. */
+    const shown = new Set<string>();
     if (!input.runTurnImpl) {
-      turnInput.retrieve = makeRetriever(input.config, input.persona, input.agentDir, conversation);
+      const retrieve = makeRetriever(input.config, input.persona, input.agentDir, conversation);
+      turnInput.retrieve = retrieve && (async (query, signal) => {
+        const block = await retrieve(query, signal);
+        for (const ref of notesIn(block)) shown.add(ref);
+        return block;
+      });
       turnInput.indexTurns = makeTurnIndexer(input.config, input.persona, conversation, input.memory);
-      turnInput.pullFacts = makeDurableFactPuller(input.config, input.persona, conversation, input.memory);
+      turnInput.pullFacts = makeDurableFactPuller(
+        input.config,
+        input.persona,
+        conversation,
+        input.memory,
+        (facts) => { for (const f of facts) shown.add(`f${f.id}`); },
+      );
       turnInput.extractFacts = makeFactExtractor(
         input.config,
         input.persona,
@@ -507,14 +531,23 @@ export function createWebSession(input: WebSessionInput): WebSession {
     }
     if (completed || controller.signal.aborted || !errored) {
       const at = now();
+      let id: number | undefined;
+      let facts = 0;
       if (completed) {
         try {
-          await rememberTrace(snap, steeringTranscriptText(harnessText, steering.delivered()), final, at);
+          id = await savedReply(snap, steeringTranscriptText(harnessText, steering.delivered()), final, at);
+          if (id !== undefined) {
+            rememberTrace(snap, id, at);
+            if (input.ownerMemory && shown.size) {
+              await input.ownerMemory.rememberShown(id, [...shown]);
+              facts = shown.size;
+            }
+          }
         } catch {
           log.debug("web: could not retain completed trace");
         }
       }
-      emit({ type: "done", turnId, text: final, at });
+      emit({ type: "done", turnId, text: final, at, ...(facts ? { id, facts } : {}) });
     }
   }
 
@@ -545,6 +578,8 @@ export function createWebSession(input: WebSessionInput): WebSession {
       for (const [id, entry] of completedTraces) {
         if (time >= entry.expiresAt) forgetTrace(id);
       }
+      const replies = rows.filter((r) => r.role === "assistant").map((r) => r.id);
+      const facts = await input.ownerMemory?.shownCounts(replies).catch(() => undefined);
       return rows.map((r) => {
         const at = r.createdAt?.getTime?.() ?? NaN;
         const trace = r.role === "assistant" ? completedTraces.get(r.id)?.trace : undefined;
@@ -552,6 +587,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
           role: r.role === "user" ? ("user" as const) : ("assistant" as const),
           text: r.text,
           at: Number.isFinite(at) ? at : 0,
+          ...(facts?.has(r.id) ? { id: r.id, facts: facts.get(r.id) } : {}),
           ...(trace ? { trace } : {}),
         };
       });

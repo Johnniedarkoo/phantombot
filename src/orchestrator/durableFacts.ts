@@ -708,6 +708,8 @@ export interface PullDurableFactsInput {
   settings: DurableFactsSettings;
   /** Picks the facts by the current message; without it, by rank alone. */
   choose?: FactChooser;
+  /** Told which facts went into the prompt. */
+  onShown?: (facts: DurableFact[]) => void;
 }
 
 /** A candidate fact with its decay-adjusted ranking score and age in days. */
@@ -789,6 +791,7 @@ export async function pullDurableFacts(
       const chosen = await input.choose(trusted, settings.maxInjected);
       if (chosen && chosen.length > 0) {
         recallBump(input.memory, chosen);
+        input.onShown?.(chosen);
         return formatDurableFacts(chosen);
       }
     }
@@ -848,6 +851,7 @@ export async function pullDurableFacts(
       input.memory,
       top.map((s) => s.fact),
     );
+    input.onShown?.(top.map((s) => s.fact));
 
     return formatDurableFacts(top.map((s) => s.fact));
   } catch (e) {
@@ -921,6 +925,7 @@ export function makeDurableFactPuller(
   persona: string,
   conversation: string,
   memory: MemoryStore,
+  onShown?: (facts: DurableFact[]) => void,
 ):
   | ((query: string, signal?: AbortSignal) => Promise<string | undefined>)
   | undefined {
@@ -932,6 +937,7 @@ export function makeDurableFactPuller(
       conversation,
       memory,
       settings,
+      onShown,
       choose: makeFactChooser({ config, persona, conversation, query, signal }),
     });
 }

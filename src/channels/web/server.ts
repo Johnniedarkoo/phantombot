@@ -50,6 +50,7 @@ import {
   readSubscriptions,
   removeSubscription,
 } from "./push.ts";
+import { MAX_FACT_CHARS, OwnerMemory } from "./memory.ts";
 import { chatModelId, chatSlot, personaStamp, ReadAhead } from "./readAhead.ts";
 import { MAX_QUERY_CHARS, readChat, searchableChats, searchChats } from "./search.ts";
 import {
@@ -262,6 +263,32 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
     });
   }
 
+  // Facts belong to the persona, not to a login: only a single owner may see them.
+  const ownerMemory =
+    input.settings.allowedLogins.length === 1 && input.config.memoryDbPath
+      ? new OwnerMemory({ config: input.config, persona: input.persona, memory: input.memory })
+      : undefined;
+
+  async function ownerMemoryApi(what: string, req: Request, login: string): Promise<Response> {
+    if (!ownerMemory) return json({ error: "not found" }, 404);
+    const body = ((await req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+    const str = (v: unknown) => (typeof v === "string" ? v : "");
+    const chats = chatsOf(login);
+    if (what === "") {
+      return json(await ownerMemory.list({ query: str(body.query), group: str(body.group), offset: Number(body.offset) || 0 }, chats));
+    }
+    if (what === "/similar") return json({ items: await ownerMemory.similar(str(body.ref), chats) });
+    if (what === "/shown") return json(await ownerMemory.shown(Number(body.turn) || 0, chats));
+    if (what !== "/change") return json({ error: "not found" }, 404);
+    const action = (["forget", "restore", "correct", "confirm"] as const).find((a) => a === body.action);
+    const text = str(body.text).replace(/\s+/g, " ").trim();
+    if (!action || (action === "correct" && (!text || text.length > MAX_FACT_CHARS))) return json({ error: "bad request" }, 400);
+    const item = await ownerMemory.change(str(body.ref), action, text, chats);
+    if (item === undefined) return json({ error: "not found" }, 404);
+    log.info("web: memory changed by the owner", { persona: input.persona, action });
+    return json({ item });
+  }
+
   const sessionFor = (login: string): WebSession => {
     let s = sessions.get(login);
     if (!s) {
@@ -273,6 +300,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         harnesses: input.harnesses,
         memory: input.memory,
         inboxDir: inboxFor(webConversationKey(login)),
+        ownerMemory,
         ...(input.runTurnImpl ? { runTurnImpl: input.runTurnImpl } : {}),
       });
       sessions.set(login, s);
@@ -568,6 +596,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
           speech: tts.ok,
           push: pushOn,
           pushSubscribed: subscribed,
+          memory: ownerMemory !== undefined,
           maxImages: MAX_IMAGES,
           maxImageBytes: MAX_IMAGE_BYTES,
         });
@@ -580,6 +609,9 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
         if (query.length > MAX_QUERY_CHARS) return json({ error: "query too long" }, 413);
         const before = typeof body.before === "number" ? body.before : undefined;
         return json(await searchChats(input.memory, input.persona, chatsOf(auth.login), query, before));
+      }
+      if (req.method === "POST" && /^\/api\/memory(\/|$)/.test(path)) {
+        return await ownerMemoryApi(path.slice("/api/memory".length), req, auth.login);
       }
       if (req.method === "GET" && path === "/api/history" && url.searchParams.has("chat")) {
         const chat = url.searchParams.get("chat");

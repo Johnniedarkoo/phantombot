@@ -644,6 +644,27 @@ CREATE TABLE IF NOT EXISTS durable_facts (
 CREATE INDEX IF NOT EXISTS idx_durable_facts_rank
   ON durable_facts (persona, confidence DESC, last_seen_at DESC);
 
+-- Facts the owner had the persona forget (channels/web/memory.ts). The row is
+-- kept for undo. It also stops the extractor from learning the fact again from a
+-- message at or before after_turn_id; when the owner says it anew, it counts.
+CREATE TABLE IF NOT EXISTS forgotten_facts (
+  persona       TEXT NOT NULL,
+  fact_norm     TEXT NOT NULL,
+  fact_id       INTEGER NOT NULL,
+  after_turn_id INTEGER NOT NULL,
+  row           TEXT NOT NULL,
+  forgotten_at  TEXT NOT NULL,
+  PRIMARY KEY (persona, fact_norm)
+);
+
+-- The facts and notes in the prompt of one web reply, for the app to show.
+CREATE TABLE IF NOT EXISTS turn_facts (
+  persona TEXT NOT NULL,
+  turn_id INTEGER NOT NULL,
+  refs    TEXT NOT NULL,
+  PRIMARY KEY (persona, turn_id)
+);
+
 -- Per-conversation cursor for the durable-fact extractor: the highest
 -- turns.id ever CLAIMED, so newly-evicted turns aren't re-claimed from the top
 -- each pass. Monotonic — it only ever rises. Retrying a turn that failed after
@@ -1021,7 +1042,11 @@ class SqliteMemoryStore implements MemoryStore {
     this.upsertDurableFactStmt = db.prepare(
       `INSERT INTO durable_facts
          (persona, conversation, fact, fact_norm, confidence, source, source_turn_id, created_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+       WHERE NOT EXISTS (
+         SELECT 1 FROM forgotten_facts
+         WHERE persona = ?1 AND fact_norm = ?4
+           AND NOT (?6 = 'principal' AND COALESCE(?7, 0) > after_turn_id))
        ON CONFLICT (persona, fact_norm) DO UPDATE SET
          confidence     = MAX(confidence, excluded.confidence),
          last_seen_at   = excluded.last_seen_at,
