@@ -59,6 +59,7 @@ import {
   formatModelShow,
   parseModelRequest,
 } from "../lib/modelCommand.ts";
+import { loadPrimaryModel } from "./web/readAhead.ts";
 import { listPiModels } from "../lib/piModels.ts";
 import type { MemoryStore } from "../memory/store.ts";
 import { DEFAULT_HISTORY_LIMIT } from "../orchestrator/turn.ts";
@@ -1198,7 +1199,9 @@ async function handleModel(
   });
 
   const svc = ctx.serviceControl ?? defaultServiceControl();
+  const loading = req.kind === "set" && req.role === "primary" ? loadPrimaryModel(ctx.config) : undefined;
   const afterSend = async (): Promise<void> => {
+    await loading; // the restart would cut the request off
     const r = await selfRestart({ serviceControl: svc });
     if (!r.ok) {
       log.error("commands: /model restart failed", {

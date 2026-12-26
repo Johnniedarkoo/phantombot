@@ -1426,6 +1426,58 @@ describe("/model", () => {
     expect(config.harnesses.pi.routing.codingModel).toBe("qwen3.8-27b-code-c2");
   });
 
+  test("/model moves the coding model along when chat and coding shared one", async () => {
+    const config = modelConfig();
+    config.harnesses.pi.routing = { primaryModel: "llamacpp/old:high", codingModel: "llamacpp/old:high" };
+    const say = (text: string) => handleSlashCommand(text, ctx({ harnesses: [new StubHarness("native", true, { model: "old-model" })], config }));
+    const stored = async () => getIn(await readConfigToml(config.configPath), ["harnesses", "pi", "routing"]);
+    const both = (model: string) => ({ primary_model: model, coding_model: model });
+
+    expect((await say("/model gemma"))!.reply).toContain("native primary and coding model → llamacpp/gemma4-26b-a4b-qat");
+    expect(await stored()).toEqual(both("llamacpp/gemma4-26b-a4b-qat"));
+    expect(config.harnesses.pi.routing!.codingModel).toBe("llamacpp/gemma4-26b-a4b-qat");
+    await say("/model qwen");
+    expect(await stored()).toEqual(both("llamacpp/qwen3.8-27b-code-c2"));
+    // Once a coding model of its own is chosen, it stays.
+    await say("/model coding gemma");
+    await say("/model deepseek-v3");
+    expect(await stored()).toEqual({ primary_model: "deepseek-v3", coding_model: "llamacpp/gemma4-26b-a4b-qat" });
+    delete process.env.PHANTOMBOT_PRIMARY_MODEL;
+    delete process.env.PHANTOMBOT_CODING_MODEL;
+  });
+
+  test("/model has llama.cpp load the new model at once, but not a new coding model", async () => {
+    const savedData = process.env.XDG_DATA_HOME;
+    process.env.XDG_DATA_HOME = dir; // no Server Launcher here
+    const loads: unknown[] = [];
+    const router = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        if (req.method === "POST") loads.push([new URL(req.url).pathname, await req.json()]);
+        return Response.json({ data: ["gemma4-26b-a4b-qat", "qwen3.8-27b-code-c2"].map((id) => ({ id, status: { value: "unloaded" } })) });
+      },
+    });
+    try {
+      const config = modelConfig();
+      config.web = { modelStatusUrl: `http://127.0.0.1:${router.port}/health` } as typeof config.web;
+      config.harnesses.pi.llamacppSlots = true;
+      const say = (text: string) => handleSlashCommand(text, ctx({ harnesses: [new StubHarness("native", true, { model: "old-model" })], config }));
+      await say("/model gemma");
+      for (let i = 0; i < 100 && !loads.length; i++) await Bun.sleep(20);
+      expect(loads).toEqual([["/models/load", { model: "gemma4-26b-a4b-qat" }]]);
+      await say("/model coding qwen");
+      await Bun.sleep(100);
+      expect(loads).toHaveLength(1);
+    } finally {
+      router.stop(true);
+      if (savedData === undefined) delete process.env.XDG_DATA_HOME;
+      else process.env.XDG_DATA_HOME = savedData;
+      delete process.env.PHANTOMBOT_PRIMARY_MODEL;
+      delete process.env.PHANTOMBOT_CODING_MODEL;
+    }
+  });
+
   test("/model in a NON-default persona's chat writes that persona's file", async () => {
     // phantombot#441: `[harnesses]` is persona-scoped, so /model must land in
     // <persona>/config.toml. Writing the host file would move every other

@@ -223,7 +223,12 @@ back on screen and every minute.
 Read-ahead (built): with `read_ahead = true` in `[channels.web]`, the model
 reads the chat's prompt again in the background when llama.cpp has restarted,
 the persona's memory has changed or another conversation took the chat's
-slot. The context bar fills in as it reads. See
+slot. The context bar fills in as it reads. It never loads a model itself, but
+`/model` has llama.cpp load the new one at once, so reading starts as soon as
+that is up. While the model loads and after that first reads the chat, the
+session sends `preparing` events (`loading`, `reading`), which the app shows
+above the message box. It needs one model for chat and coding; `/model` moves
+the coding model along when the two were the same. See
 `docs/concepts/prompt-cache.md`.
 
 ## 7. Proactive messages / web push (milestone 2, built)

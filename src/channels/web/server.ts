@@ -138,7 +138,7 @@ export interface WebServerInput {
 const STATUS_TIMEOUT_MS = 3000;
 
 /** How often to see whether the chat's prompt has to be read again. */
-const READ_AHEAD_CHECK_MS = 5000;
+const READ_AHEAD_CHECK_EVERY = 5; // seconds
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -381,7 +381,7 @@ export function createWebHandler(input: Omit<WebServerInput, "signal" | "port" |
             /* stream closed */
           }
         };
-        send("snapshot", { turn: session.snapshot() ?? null, context: session.context() ?? null });
+        send("snapshot", { turn: session.snapshot() ?? null, context: session.context() ?? null, preparing: session.preparing() ?? null });
         unsubscribe = session.subscribe((e: WebEvent) => send(e.type, e));
         // Notifications are saved by another process, and iOS does not reliably
         // tell an open app that a push arrived.
@@ -716,10 +716,14 @@ export async function runWebServer(input: WebServerInput): Promise<void> {
   log.info("web: listening", { persona: input.persona, host: input.settings.host, port });
   input.out?.write(`web channel for '${input.persona}' on http://${input.settings.host}:${port}\n`);
   input.onListening?.(port);
+  // While a model loads its owner is probably waiting: look every second.
+  let beat = 0;
   const tick = () => {
+    if (beat++ % READ_AHEAD_CHECK_EVERY && !handle.readAhead?.loading) return;
     handle.readAhead?.tick().catch((e) => log.debug("web: read ahead", { error: (e as Error).message }));
   };
-  const ticker = handle.readAhead ? setInterval(tick, READ_AHEAD_CHECK_MS) : undefined;
+  const ticker = handle.readAhead ? setInterval(tick, 1000) : undefined;
+  tick();
   await new Promise<void>((done) => {
     if (input.signal.aborted) return done();
     input.signal.addEventListener("abort", () => done(), { once: true });

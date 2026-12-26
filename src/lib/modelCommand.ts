@@ -224,12 +224,17 @@ async function applyPi(
   if (!resolved.ok) return resolved;
   req = { ...req, slug: resolved.model };
   const { tomlKey, envVar, routingField } = PI_ROLE_WRITES[req.role];
+  // One model for chat and coding stays one model: otherwise a coding message
+  // would swap the old one back in.
+  const before = instanceId ? config.harnesses.instances?.[instanceId]?.routing : config.harnesses.pi.routing;
+  const both = req.role === "primary" && before?.codingModel !== undefined && before.codingModel === before.primaryModel;
   const base = instanceId
     ? ["harnesses", "instances", instanceId, "routing"]
     : ["harnesses", "pi", "routing"];
   await updateConfigToml(target.path, (toml) => {
     if (instanceId) setIn(toml, ["harnesses", "instances", instanceId, "type"], "native");
     setIn(toml, [...base, tomlKey], req.slug);
+    if (both) setIn(toml, [...base, PI_ROLE_WRITES.coding.tomlKey], req.slug);
     // Naming a model REVOKES a previous "use Pi's own config" opt-out, exactly
     // as the wizard's configure path does — otherwise the tombstone would keep
     // short-circuiting resolveRouting and this write would be inert.
@@ -244,14 +249,15 @@ async function applyPi(
   // since #452; this keeps the live process consistent with it.
   const envWrites = instanceId
     ? {}
-    : suffixEnvKeys({ [envVar]: req.slug }, target.envSuffix);
+    : suffixEnvKeys({ [envVar]: req.slug, ...(both ? { [ENV_CODING_MODEL]: req.slug } : {}) }, target.envSuffix);
   const routing = instanceId
     ? (config.harnesses.instances![instanceId]!.routing ??= {})
     : (config.harnesses.pi.routing ??= {});
   delete routing.useLocalConfig;
   routing[routingField] = req.slug;
+  if (both) routing.codingModel = req.slug;
   for (const [k, v] of Object.entries(envWrites)) process.env[k] = v;
-  return { ok: true, summary: `${instanceId ?? "native"} ${req.role} model → ${req.slug}` };
+  return { ok: true, summary: `${instanceId ?? "native"} ${both ? "primary and coding" : req.role} model → ${req.slug}` };
 }
 
 async function applyClaude(

@@ -71,8 +71,10 @@ export type WebEvent =
    * Pi took it, so it starts the next turn instead.
    */
   | { type: "steer"; turnId: string; steer: WebSteer }
-  /** How full the model's context is; kept after the turn as the last reading. */
-  | { type: "context"; context: ContextUse }
+  /** How full the model's context is; kept after the turn as the last reading. Null: a model is loading. */
+  | { type: "context"; context: ContextUse | null }
+  /** See WebPreparing; null when that is over. */
+  | { type: "preparing"; phase: WebPreparing | null }
   /** Another process added to the conversation (`phantombot notify`): reload it. */
   | { type: "history" }
   /** Out-of-turn reply (slash commands, voice/upload problems). */
@@ -91,6 +93,9 @@ export type WebSteerResult =
   /** No turn was running: the text started an ordinary turn. */
   | { status: "started"; turnId: string }
   | { status: "rejected"; reason: string };
+
+/** What happens before a message can be answered: the model loads, or reads the chat. */
+export type WebPreparing = "loading" | "reading";
 
 /** The turn in flight, as a reconnecting client needs it. */
 export interface WebTurnSnapshot {
@@ -173,7 +178,11 @@ export interface WebSession {
   /** Promise of the turn in flight (tests). */
   idle(): Promise<void>;
   /** Have the model read the chat's prompt; a turn that starts meanwhile takes over. */
-  readAhead(): Promise<void>;
+  readAhead(announce?: boolean): Promise<void>;
+  /** The model is being loaded: nothing is in its context yet. */
+  loading(on: boolean): void;
+  /** What the app shows in between messages, if anything. */
+  preparing(): WebPreparing | undefined;
   /** A slash command, or null when the text is not one. */
   command(text: string): Promise<string | null>;
   notice(text: string): void;
@@ -256,9 +265,16 @@ export function createWebSession(input: WebSessionInput): WebSession {
   /** What the last turn saved: the app already shows these rows. */
   let ownRows: string[] = [];
 
-  function setContext(context: ContextUse) {
+  function setContext(context: ContextUse | undefined) {
     contextUse = context;
-    emit({ type: "context", context });
+    emit({ type: "context", context: context ?? null });
+  }
+
+  let preparing: WebPreparing | undefined;
+  function setPreparing(phase: WebPreparing | undefined) {
+    if (phase === preparing) return;
+    preparing = phase;
+    emit({ type: "preparing", phase: phase ?? null });
   }
 
   function forgetTrace(rowId: number) {
@@ -371,6 +387,7 @@ export function createWebSession(input: WebSessionInput): WebSession {
     imagePaths?: readonly string[],
   ): Promise<void> {
     const controller = activeTurn!.controller;
+    setPreparing(undefined); // from here the turn's own status tells it
     // What has been read so far stays in the slot; this turn goes on from there.
     if (reading) {
       reading.controller.abort("turn");
@@ -662,12 +679,24 @@ export function createWebSession(input: WebSessionInput): WebSession {
     idle() {
       return running;
     },
-    async readAhead() {
+    preparing() {
+      return preparing;
+    },
+    loading(on) {
       if (activeTurn || reading) return;
+      if (on && contextUse) setContext(undefined);
+      setPreparing(on ? "loading" : undefined);
+    },
+    async readAhead(announce) {
+      if (activeTurn || reading) return;
+      if (announce) setPreparing("reading");
       const controller = new AbortController();
       const done = read(controller.signal, () => controller.abort("read"))
         .catch((e) => log.warn("web: read ahead failed", { error: (e as Error).message }))
-        .finally(() => { reading = undefined; });
+        .finally(() => {
+          reading = undefined;
+          setPreparing(undefined);
+        });
       reading = { controller, done };
       await done;
     },
